@@ -204,7 +204,10 @@ async function handleChatSend(
     // channel adapters now APPLY an explicit composer pick on the agent, so a
     // blocked model must be refused here exactly like a local session. Only an
     // explicit pick is checked ('default'/unset leaves the agent's own model).
-    const relayModelRaw = typeof clientOptions.model === 'string' ? clientOptions.model.trim() : '';
+    // A typed "/model x" is applied as a switch too (rc-client), so check it alike.
+    const typedModel = /^\/model\s+(\S+)\s*$/.exec(command.trim())?.[1] ?? '';
+    const relayModelRaw = typedModel
+      || (typeof clientOptions.model === 'string' ? clientOptions.model.trim() : '');
     if (relayModelRaw && relayModelRaw !== 'default') {
       const relayDeny = effectiveModelDeny(userId == null ? null : userDb.getUserById(Number(userId)));
       if (relayDeny.length > 0 && isModelBlocked(relayModelRaw, relayDeny)) {

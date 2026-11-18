@@ -11,6 +11,11 @@ import type {
   ProviderSessionModel,
 } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
+import {
+  getRemoteActiveModel,
+  setRemoteSessionModel,
+} from '@/remote-control/rc-client.js';
+import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
 /** Session-row access the service needs, narrowed so tests can stub it. */
 type ProviderModelsSessionStore = {
@@ -30,10 +35,35 @@ type ProviderModelsCatalogStore = Pick<
   | 'deleteCustomProviderModel'
 >;
 
+/**
+ * Remote-control agent access (rc-client + capture policy), narrowed so tests
+ * can stub the relay. `setModel` never throws; it reports failures in-band.
+ */
+type ProviderModelsRemoteAgents = {
+  isAllowed(sessionId: string): Promise<boolean>;
+  getActiveModel(sessionId: string): Promise<
+    { model: string; modelId: string | null; source: 'agent' | 'pending' } | null
+  >;
+  setModel(sessionId: string, model: string): Promise<
+    { ok: boolean; notActive?: boolean; timeout?: boolean; error?: string }
+  >;
+};
+
 type ProviderModelsServiceDependencies = {
   resolveProvider?: (provider: LLMProvider) => Pick<IProvider, 'models'>;
   catalog?: ProviderModelsCatalogStore;
   sessions?: ProviderModelsSessionStore;
+  remote?: ProviderModelsRemoteAgents;
+};
+
+/** Remote-control agent session ids, as the relay and the sessions service spell them. */
+const isRemoteAgentSessionId = (sessionId: string): boolean =>
+  sessionId.startsWith('cse_') || sessionId.startsWith('session_');
+
+const defaultRemoteAgents: ProviderModelsRemoteAgents = {
+  isAllowed: isAgentCaptureAllowed,
+  getActiveModel: getRemoteActiveModel,
+  setModel: setRemoteSessionModel,
 };
 
 const toCustomProviderModelOption = (
@@ -84,6 +114,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
   const resolveProvider = dependencies.resolveProvider ?? providerRegistry.resolveProvider;
   const catalog = dependencies.catalog ?? providerModelsDb;
   const sessions = dependencies.sessions ?? sessionsDb;
+  const remote = dependencies.remote ?? defaultRemoteAgents;
 
   const getProviderModels = async (provider: LLMProvider): Promise<ProviderModelsDefinition> => {
     const predefined = await resolveProvider(provider).models.getSupportedModels();
@@ -261,6 +292,33 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
   };
 
   /**
+   * Switches a remote-control agent's model now (POST active-model on a cse_ /
+   * session_ id). Unlike a local session there is no row to record into: the
+   * agent persists the choice itself. Throws a readable AppError when the
+   * agent is hidden from this user, offline, or rejects the switch.
+   */
+  const applyRemoteSessionModel = async (
+    provider: LLMProvider,
+    sessionId: string,
+    model: string,
+  ): Promise<ProviderSessionModel> => {
+    if (!(await remote.isAllowed(sessionId))) {
+      throw new AppError('This agent is not available on your account.', {
+        code: 'AGENT_NOT_ALLOWED',
+        statusCode: 403,
+      });
+    }
+    const result = await remote.setModel(sessionId, model);
+    if (!result.ok) {
+      throw new AppError(result.error || 'The agent did not accept the model switch.', {
+        code: result.notActive ? 'AGENT_NOT_ACTIVE' : result.timeout ? 'AGENT_TIMEOUT' : 'MODEL_SWITCH_FAILED',
+        statusCode: result.notActive ? 409 : result.timeout ? 504 : 502,
+      });
+    }
+    return { provider, sessionId, model, modelId: null, effort: null, source: 'pending', applied: true };
+  };
+
+  /**
    * Records the reasoning effort one session runs with.
    *
    * Like `setSessionModel`, this ignores an id that has not been allocated by
@@ -308,6 +366,26 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     const normalizedRequestedModel = typeof options.requestedModel === 'string'
       ? options.requestedModel.trim()
       : '';
+
+    if (normalizedSessionId && provider === 'claude' && isRemoteAgentSessionId(normalizedSessionId)) {
+      // The agent's own events are the truth; a client's requestedModel or the
+      // catalog default must never pose as what a live agent runs.
+      const reported = await remote.isAllowed(normalizedSessionId)
+        ? await remote.getActiveModel(normalizedSessionId)
+        : null;
+      if (reported) {
+        return { provider, sessionId: normalizedSessionId, effort: null, ...reported };
+      }
+      const providerCatalog = await getProviderModels(provider);
+      return {
+        provider,
+        sessionId: normalizedSessionId,
+        model: providerCatalog.DEFAULT,
+        modelId: null,
+        effort: null,
+        source: 'default',
+      };
+    }
 
     if (normalizedSessionId) {
       const recordedSelection = readRecordedSessionSelection(normalizedSessionId);
@@ -391,6 +469,9 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     updateCustomModel,
     deleteCustomModel,
     setSessionModel,
+    applyRemoteSessionModel,
+    isRemoteAgentSession: (provider: LLMProvider, sessionId: string) =>
+      provider === 'claude' && isRemoteAgentSessionId(sessionId.trim()),
     setSessionEffort,
     resolveSessionModel,
     resolveResumeModel,

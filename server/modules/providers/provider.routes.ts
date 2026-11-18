@@ -591,12 +591,32 @@ router.get(
   }),
 );
 
+/**
+ * Applies a model pick to one session. Local sessions record it on the row (the
+ * SDK reads it per message); remote-control agents (cse_ ids) are switched NOW
+ * and answer `source: 'pending', applied: true` until the agent reports it.
+ */
 router.post(
   '/:provider/sessions/:sessionId/active-model',
   asyncHandler(async (req: Request, res: Response) => {
     const provider = parseProvider(req.params.provider);
     const sessionId = parseSessionId(req.params.sessionId);
     const model = parseSessionModelPayload(req.body);
+    // MYMU F8: a pick now takes effect without a send, so the block-list the
+    // send path enforces must hold here too.
+    const authedUser = (req as Request & { user?: { model_deny?: string | null } }).user;
+    if (model !== 'default' && isModelBlocked(model, effectiveModelDeny(authedUser))) {
+      throw new AppError(`Model "${model}" is not available on your account.`, {
+        code: 'MODEL_NOT_ALLOWED',
+        statusCode: 403,
+      });
+    }
+    if (providerModelsService.isRemoteAgentSession(provider, sessionId)) {
+      res.json(createApiSuccessResponse(
+        await providerModelsService.applyRemoteSessionModel(provider, sessionId, model),
+      ));
+      return;
+    }
     const stored = providerModelsService.setSessionModel(provider, sessionId, model);
     // A session row only exists once the gateway has allocated one. Report the
     // selection back either way so the client can hold it until the first send.

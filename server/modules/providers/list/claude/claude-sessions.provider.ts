@@ -1023,6 +1023,9 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       // Absolute context position rides on every assistant frame so live clients
       // can tick a "tokens this turn" counter (absolute → replay/dedup safe).
       const contextTokens = usageContextTokens(raw.message?.usage) ?? undefined;
+      // Per-turn model for clients; '<synthetic>' marks harness rows, not a model.
+      const rawModel = typeof raw.message.model === 'string' ? raw.message.model : '';
+      const model = rawModel && !rawModel.startsWith('<') ? rawModel : undefined;
       if (Array.isArray(raw.message.content)) {
         let partIndex = 0;
         for (const part of raw.message.content) {
@@ -1036,6 +1039,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
               role: 'assistant',
               content: part.text,
               contextTokens,
+              model,
             }));
           } else if (part.type === 'tool_use') {
             messages.push(createNormalizedMessage({
@@ -1071,6 +1075,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
           role: 'assistant',
           content: raw.message.content,
           contextTokens,
+          model,
         }));
       }
       return messages;

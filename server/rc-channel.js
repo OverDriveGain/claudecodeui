@@ -204,7 +204,7 @@ export async function queryRemoteChannel(command, options, writer) {
     command: outCommand,
     images: outImages,
     normalize: normalizeClaude,
-    // Composer model pick → driven /model command on the agent (rc-client dedupes).
+    // Composer model pick → set_model on the agent when not yet applied (rc-client dedupes).
     model: pickOption(opts.model),
     onTurnComplete: makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId),
   });

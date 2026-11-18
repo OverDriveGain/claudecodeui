@@ -1745,14 +1745,137 @@ function toUserContent(text, attachments) {
  * attachSession. Returns { sessionId }.
  */
 /**
- * Composer model picks already applied per session (`sessionId` → model value).
- * The relay protocol has no per-message model field; a pick is applied by
- * driving the agent's own `/model <value>` local command, which persists on the
- * agent like typing it in its terminal — so it only needs to be sent when the
- * pick CHANGES, not on every message. In-memory on purpose: after a server
- * restart the worst case is one redundant `/model` no-op.
+ * Composer model picks applied per session (`sessionId` → { model, at }). A pick
+ * is applied with a `set_model` control_request — the same call claude.ai's own
+ * model picker makes; the REPL bridge handles it and persists the choice on the
+ * agent. A typed "/model x" relay message does NOT work: the CLI (2.1.304,
+ * verified 2026-11-18) hands it to the model as plain text, which burns a turn
+ * and leaves the model unchanged. `at` lets getRemoteActiveModel report the pick
+ * as pending until the agent's own events confirm or supersede it. In-memory on
+ * purpose: after a restart the agent's events are the only truth anyway.
  */
 const lastDrivenModel = new Map();
+const RC_CONTROL_TIMEOUT_MS = 10 * 1000;
+
+/**
+ * Send one control_request to the agent over a short-lived subscribe socket and
+ * resolve with the agent's control_response. A dedicated socket keeps this off
+ * the streaming subscription (which may not exist — a model pick can precede any
+ * view) and gives the response one obvious reader. Never rejects; failures come
+ * back as { ok: false, notActive?, timeout?, error }.
+ */
+async function sendControlRequest(sessionId, request) {
+  const account = (await resolveAccountForSession(sessionId)) || getAccounts()[0] || {};
+  const url = `${WS_BASE}/v1/sessions/ws/${sessionId}/subscribe?organization_uuid=${account.orgUuid}`;
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = new WebSocket(url, {
+      headers: { Authorization: `Bearer ${account.token}`, 'anthropic-version': ANTHROPIC_VERSION },
+    });
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { socket.close(); } catch { /* already closed */ }
+      resolve(result);
+    };
+    const timer = setTimeout(() => done({
+      ok: false,
+      timeout: true,
+      error: 'The agent did not answer in time — it may be offline or not running with Remote Control.',
+    }), RC_CONTROL_TIMEOUT_MS);
+    socket.once('open', () => {
+      socket.send(JSON.stringify({ type: 'control_request', request_id: requestId, request }));
+    });
+    socket.on('message', (data) => {
+      let m;
+      try { m = JSON.parse(data.toString()); } catch { return; }
+      if (m?.type !== 'control_response' || m.response?.request_id !== requestId) return;
+      done(m.response.subtype === 'success'
+        ? { ok: true }
+        : { ok: false, error: String(m.response.error || 'The agent rejected the request.') });
+    });
+    socket.once('unexpected-response', (_req, res) => done({
+      ok: false,
+      status: res?.statusCode,
+      error: `The relay refused the connection (HTTP ${res?.statusCode}).`,
+    }));
+    socket.once('error', (err) => done({ ok: false, error: `Couldn’t reach the relay: ${err?.message || err}` }));
+    socket.once('close', (code) => done(RC_PERMANENT_CLOSE_CODES.has(code)
+      ? { ok: false, notActive: true, error: 'This agent is offline — its session is archived or disconnected.' }
+      : { ok: false, error: `The relay closed the connection (code ${code}) before the agent answered.` }));
+  });
+}
+
+/**
+ * Switch a remote agent's model now. 'default' is sent as a model-less
+ * set_model, which the CLI treats as "back to the configured default". Used by
+ * the providers module's POST active-model route.
+ */
+export async function setRemoteSessionModel(sessionId, model) {
+  const request = model === 'default' ? { subtype: 'set_model' } : { subtype: 'set_model', model };
+  const result = await sendControlRequest(sessionId, request);
+  if (result.ok) lastDrivenModel.set(sessionId, { model, at: Date.now() });
+  return result;
+}
+
+/** Catalogue alias for a full model id ('claude-opus-5-5' → 'opus'); null when it doesn't map cleanly. */
+function catalogueModelFor(modelId) {
+  const m = /^claude-(opus|sonnet|fable|haiku)-/.exec(modelId || '');
+  return m ? m[1] : null;
+}
+
+/**
+ * The newest model the agent itself reported: an assistant event's
+ * message.model or a system/init event's model (the CLI re-emits init right
+ * after a switch, so a pick is confirmed before the next turn). Synthetic
+ * records ('<synthetic>') carry no real model and are skipped.
+ */
+function newestAgentModel(events) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const e = events[i];
+    const id = e?.type === 'assistant' ? e.message?.model
+      : e?.type === 'system' && e.subtype === 'init' ? e.model
+        : null;
+    if (typeof id === 'string' && id && !id.startsWith('<')) {
+      return { modelId: id, at: Date.parse(e.created_at || e.timestamp || '') };
+    }
+  }
+  return null;
+}
+
+/**
+ * Which model a remote agent runs, for the providers module's GET active-model
+ * route. Returns null when nothing is known (caller falls back to its default).
+ *   - A pick the agent has confirmed (same family, reported after the pick)
+ *     keeps the picked value, so 'opus[1m]' doesn't collapse to 'opus'.
+ *   - A family-less pick ('default', 'best', 'opusplan') is confirmed by any
+ *     report after it, and then reads as what the agent actually runs.
+ *   - A pick with no newer agent report reads as source 'pending'.
+ *   - Otherwise the agent's own newest report, as the catalogue alias when it
+ *     maps cleanly, else the full id.
+ * @returns {Promise<{ model: string, modelId: string | null, source: 'agent' | 'pending' } | null>}
+ */
+export async function getRemoteActiveModel(sessionId) {
+  const driven = lastDrivenModel.get(sessionId) || null;
+  let seen = null;
+  try { seen = newestAgentModel(await getSessionEventsCached(sessionId)); } catch { /* relay down → driven/none */ }
+  const seenAt = seen && Number.isFinite(seen.at) ? seen.at : 0;
+  if (driven && seen && seenAt > driven.at - RC_RELAY_CLOCK_SKEW_MS) {
+    const pickedFamily = driven.model.replace(/\[1m\]$/, '');
+    const seenFamily = catalogueModelFor(seen.modelId);
+    if (seenFamily === pickedFamily) return { model: driven.model, modelId: seen.modelId, source: 'agent' };
+    if (!['opus', 'sonnet', 'fable', 'haiku'].includes(pickedFamily)) {
+      return { model: seenFamily || seen.modelId, modelId: seen.modelId, source: 'agent' };
+    }
+  }
+  if (driven && seenAt <= driven.at + RC_RELAY_CLOCK_SKEW_MS) {
+    return { model: driven.model, modelId: null, source: 'pending' };
+  }
+  if (!seen) return null;
+  return { model: catalogueModelFor(seen.modelId) || seen.modelId, modelId: seen.modelId, source: 'agent' };
+}
 
 export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete }) {
   if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
@@ -1778,19 +1901,25 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
   }
   const content = toUserContent(command, images);
   const hasContent = typeof content === 'string' ? content !== '' : content.length > 0;
+  // A typed "/model x" can't be relayed as text — the CLI hands it to the model
+  // (see lastDrivenModel). Apply it as a set_model and end the "turn" here; the
+  // switch leaves no transcript record, so nothing renders as a user bubble.
+  const typedModel = typeof content === 'string' ? /^\/model\s+(\S+)\s*$/.exec(content.trim()) : null;
+  if (typedModel) {
+    const switched = await setRemoteSessionModel(sessionId, typedModel[1]);
+    ws.send(createNormalizedMessage(switched.ok
+      ? { kind: 'system', content: `Model set to ${typedModel[1]}.`, level: 'info', isSystemNotice: true, sessionId, provider: 'claude' }
+      : { kind: 'error', content: `Couldn’t switch the model: ${switched.error}`, sessionId, provider: 'claude' }));
+    ws.send(createNormalizedMessage({ kind: 'complete', exitCode: switched.ok ? 0 : 1, sessionId, provider: 'claude' }));
+    return { sessionId };
+  }
   if (hasContent) {
-    // Apply the composer's model pick by driving the agent's own /model command
-    // (the CLI executes driven local commands; see the result-frame note below).
-    // A manual "/model x" typed in the chat updates the memo instead — and any
-    // driven slash command skips injection so "/clear" never gets a /model first.
-    const trimmed = typeof command === 'string' ? command.trim() : '';
-    if (trimmed.startsWith('/')) {
-      const manual = /^\/model\s+(\S+)/.exec(trimmed);
-      if (manual) lastDrivenModel.set(sessionId, manual[1]);
-    } else if (model && model !== lastDrivenModel.get(sessionId)) {
-      const switched = await sendMessage(sessionId, `/model ${model}`);
-      // Delivery failures fall through to the main send, which surfaces them.
-      if (switched.ok) lastDrivenModel.set(sessionId, model);
+    // Apply a composer model pick that hasn't been applied yet (POST active-model
+    // normally applies it first, making this a no-op). Never 'default' implicitly:
+    // a client echoing back a fetched "default" must not reset the agent's model.
+    if (model && model !== 'default' && model !== lastDrivenModel.get(sessionId)?.model) {
+      // A failed switch falls through to the send; GET active-model shows the truth.
+      await setRemoteSessionModel(sessionId, model);
     }
     const sent = await sendMessage(sessionId, content);
     if (sent.ok) {

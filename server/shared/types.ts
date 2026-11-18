@@ -159,10 +159,14 @@ export type ProviderCurrentActiveModel = {
  * for sessions started directly in a provider CLI. `default` means neither was
  * available and the catalog default is standing in.
  *
+ * Remote-control agents (cse_/session_ ids) report `agent` when the value is
+ * what the agent itself last reported in its relay events, and `pending` when a
+ * model switch was applied but the agent has not reported a newer model yet.
+ *
  * Routes surface this so the frontend can tell a real selection apart from a
  * placeholder without re-deriving the precedence chain.
  */
-export type ProviderSessionModelSource = 'session' | 'provider' | 'default';
+export type ProviderSessionModelSource = 'session' | 'provider' | 'default' | 'agent' | 'pending';
 
 /**
  * The model one session runs with, its persisted reasoning effort when one has
@@ -179,6 +183,11 @@ export type ProviderSessionModel = {
   /** NULL means this session has not recorded an effort choice yet. */
   effort: string | null;
   source: ProviderSessionModelSource;
+  /** Remote agents only: the full model id the agent reported (e.g.
+   *  'claude-opus-5-5'); null while a switch is pending or nothing is known. */
+  modelId?: string | null;
+  /** Remote agents only, on POST: true once the agent accepted the switch. */
+  applied?: boolean;
 };
 
 /**
@@ -284,6 +293,10 @@ export type NormalizedMessage = {
   /** Absolute context position (tokens) at this assistant message — clients diff
    *  it against the turn-start position for a live "tokens this turn" counter. */
   contextTokens?: number;
+  /** Full model id that produced an assistant text row (relay/JSONL
+   *  `message.model`, e.g. 'claude-opus-5-5'), so clients can show the
+   *  per-turn model. Absent on synthetic rows. */
+  model?: string;
   canInterrupt?: boolean;
   requestId?: string;
   input?: unknown;

@@ -104,12 +104,14 @@ const createTestService = (options: {
   sessions?: ReturnType<typeof createSessionStore>;
   activeModel?: (provider: LLMProvider, sessionId?: string) => string;
   onCatalogRead?: (provider: LLMProvider) => void;
+  remote?: ReturnType<typeof createRemoteStub>['remote'];
 } = {}) => {
   const catalog = options.catalog ?? createCatalogStore();
   const sessions = options.sessions ?? createSessionStore();
   const service = createProviderModelsService({
     catalog,
     sessions,
+    remote: options.remote,
     resolveProvider: (provider) => ({
       models: {
         getSupportedModels: async () => {
@@ -350,4 +352,112 @@ test('resolveResumeModel never consults provider-global state', async () => {
 
   assert.equal(model, 'gpt-5.5');
   assert.equal(providerLookups, 0);
+});
+
+/** Stub relay: what the agent reports, what a switch returns, which calls ran. */
+const createRemoteStub = (options: {
+  allowed?: boolean;
+  reported?: { model: string; modelId: string | null; source: 'agent' | 'pending' } | null;
+  switchResult?: { ok: boolean; notActive?: boolean; timeout?: boolean; error?: string };
+} = {}) => {
+  const switches: Array<{ sessionId: string; model: string }> = [];
+  return {
+    switches,
+    remote: {
+      isAllowed: async () => options.allowed ?? true,
+      getActiveModel: async () => options.reported ?? null,
+      setModel: async (sessionId: string, model: string) => {
+        switches.push({ sessionId, model });
+        return options.switchResult ?? { ok: true };
+      },
+    },
+  };
+};
+
+test('A: a remote agent reports the model it actually runs, never requestedModel', async () => {
+  const { remote } = createRemoteStub({
+    reported: { model: 'opus', modelId: 'claude-opus-5-5', source: 'agent' },
+  });
+  const { service } = createTestService({ remote });
+
+  const resolved = await service.resolveSessionModel('claude', {
+    sessionId: 'cse_014Ln9nSJau74RZQT3eDNsda',
+    requestedModel: 'sonnet',
+  });
+
+  assert.deepEqual(resolved, {
+    provider: 'claude',
+    sessionId: 'cse_014Ln9nSJau74RZQT3eDNsda',
+    model: 'opus',
+    modelId: 'claude-opus-5-5',
+    effort: null,
+    source: 'agent',
+  });
+});
+
+test('A: an unknown or hidden remote agent reads as the catalog default', async () => {
+  const unknown = createTestService({ remote: createRemoteStub({ reported: null }).remote });
+  const resolved = await unknown.service.resolveSessionModel('claude', {
+    sessionId: 'cse_quiet',
+    requestedModel: 'sonnet',
+  });
+  assert.equal(resolved.model, 'claude-default');
+  assert.equal(resolved.source, 'default', 'a client echo is not passed off as the agent model');
+
+  const hidden = createTestService({
+    remote: createRemoteStub({
+      allowed: false,
+      reported: { model: 'opus', modelId: 'claude-opus-5-5', source: 'agent' },
+    }).remote,
+  });
+  const hiddenResolved = await hidden.service.resolveSessionModel('claude', { sessionId: 'cse_hidden' });
+  assert.equal(hiddenResolved.source, 'default', 'agents outside the capture policy reveal nothing');
+});
+
+test('B: applying a model to a remote agent switches it now and reports pending', async () => {
+  const stub = createRemoteStub();
+  const { service, sessions } = createTestService({ remote: stub.remote });
+
+  assert.equal(service.isRemoteAgentSession('claude', 'cse_abc'), true);
+  assert.equal(service.isRemoteAgentSession('claude', 'local-uuid'), false);
+  assert.equal(service.isRemoteAgentSession('codex', 'cse_abc'), false);
+
+  const applied = await service.applyRemoteSessionModel('claude', 'cse_abc', 'sonnet');
+  assert.deepEqual(applied, {
+    provider: 'claude',
+    sessionId: 'cse_abc',
+    model: 'sonnet',
+    modelId: null,
+    effort: null,
+    source: 'pending',
+    applied: true,
+  });
+  assert.deepEqual(stub.switches, [{ sessionId: 'cse_abc', model: 'sonnet' }]);
+  assert.equal(sessions.sessions.size, 0, 'no session row is written for a remote agent');
+});
+
+test('B: a failed remote switch surfaces a readable error with a fitting status', async () => {
+  const cases = [
+    { result: { ok: false, notActive: true, error: 'This agent is offline.' }, status: 409, code: 'AGENT_NOT_ACTIVE' },
+    { result: { ok: false, timeout: true, error: 'No answer.' }, status: 504, code: 'AGENT_TIMEOUT' },
+    { result: { ok: false, error: 'unknown model' }, status: 502, code: 'MODEL_SWITCH_FAILED' },
+  ];
+  for (const { result, status, code } of cases) {
+    const { service } = createTestService({ remote: createRemoteStub({ switchResult: result }).remote });
+    await assert.rejects(
+      () => service.applyRemoteSessionModel('claude', 'cse_abc', 'sonnet'),
+      (error) => error instanceof AppError
+        && error.statusCode === status
+        && error.code === code
+        && error.message === result.error,
+    );
+  }
+
+  const hidden = createRemoteStub({ allowed: false });
+  const { service } = createTestService({ remote: hidden.remote });
+  await assert.rejects(
+    () => service.applyRemoteSessionModel('claude', 'cse_abc', 'sonnet'),
+    (error) => error instanceof AppError && error.statusCode === 403,
+  );
+  assert.equal(hidden.switches.length, 0, 'a hidden agent is never driven');
 });
