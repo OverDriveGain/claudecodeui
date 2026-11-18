@@ -1820,10 +1820,15 @@ export async function setRemoteSessionModel(sessionId, model) {
   return result;
 }
 
-/** Catalogue alias for a full model id ('claude-opus-5-5' → 'opus'); null when it doesn't map cleanly. */
+/**
+ * Catalogue alias for a full model id ('claude-opus-5-5' → 'opus'; the CLI's
+ * '[1m]' context suffix is kept where the catalogue has it: 'opus[1m]',
+ * 'sonnet[1m]'); null when it doesn't map cleanly.
+ */
 function catalogueModelFor(modelId) {
-  const m = /^claude-(opus|sonnet|fable|haiku)-/.exec(modelId || '');
-  return m ? m[1] : null;
+  const m = /^claude-(opus|sonnet|fable|haiku)-.*?(\[1m\])?$/.exec(modelId || '');
+  if (!m) return null;
+  return m[2] && (m[1] === 'opus' || m[1] === 'sonnet') ? `${m[1]}[1m]` : m[1];
 }
 
 /**
@@ -1865,7 +1870,7 @@ export async function getRemoteActiveModel(sessionId) {
   if (driven && seen && seenAt > driven.at - RC_RELAY_CLOCK_SKEW_MS) {
     const pickedFamily = driven.model.replace(/\[1m\]$/, '');
     const seenFamily = catalogueModelFor(seen.modelId);
-    if (seenFamily === pickedFamily) return { model: driven.model, modelId: seen.modelId, source: 'agent' };
+    if (seenFamily?.replace(/\[1m\]$/, '') === pickedFamily) return { model: driven.model, modelId: seen.modelId, source: 'agent' };
     if (!['opus', 'sonnet', 'fable', 'haiku'].includes(pickedFamily)) {
       return { model: seenFamily || seen.modelId, modelId: seen.modelId, source: 'agent' };
     }

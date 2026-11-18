@@ -150,6 +150,9 @@ test('A: active model is the newest model the agent reported, skipping synthetic
     source: 'agent',
   }, 'an id with no catalogue alias is returned in full');
 
+  eventsBySession.set('cse_1m', [assistant('m1', 'claude-opus-5-5[1m]', 1000)]);
+  assert.equal((await rc.getRemoteActiveModel('cse_1m'))?.model, 'opus[1m]', 'the [1m] context variant is kept');
+
   eventsBySession.set('cse_empty', []);
   assert.equal(await rc.getRemoteActiveModel('cse_empty'), null, 'nothing known → caller falls back');
 });
