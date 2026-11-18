@@ -288,9 +288,12 @@ export async function listCxAgents() {
   const rows = [];
   for (const reg of regs) {
     try {
-      const res = await cxRpc(reg.name, 'thread/list', {});
+      // Agents on one host can share a CODEX_HOME, so an unfiltered list holds
+      // every agent's threads; scope to this agent's cwd or they all show the
+      // same leaf conversation.
+      const res = await cxRpc(reg.name, 'thread/list', reg.cwd ? { cwd: reg.cwd } : {});
       rosterErrors.delete(reg.name);
-      const threads = Array.isArray(res?.data) ? res.data : [];
+      const threads = (Array.isArray(res?.data) ? res.data : []).filter((t) => !reg.cwd || !t?.cwd || t.cwd === reg.cwd);
       threads.sort((a, b) => Number(b?.recencyAt ?? b?.updatedAt ?? 0) - Number(a?.recencyAt ?? a?.updatedAt ?? 0));
       const leaf = threads[0] || null;
       const status = leaf?.status?.type;
