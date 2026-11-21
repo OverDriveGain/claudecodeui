@@ -1082,7 +1082,13 @@ export async function attachSession(sessionId, ws, normalize) {
     existing.ws = ws;
     // ADD this writer to the subscriber set (don't replace): other open views of the
     // same agent keep receiving the stream. liveWriters() prunes closed ones.
+    // One writer per SOCKET though: every chat.subscribe / chat.send wraps the same
+    // browser socket in a fresh writer object, so without this each keepalive
+    // re-subscribe added another copy and every frame reached that socket N times.
     if (!existing.writers) existing.writers = new Set();
+    for (const w of existing.writers) {
+      if (w !== ws && w && ws && w.ws && w.ws === ws.ws) existing.writers.delete(w);
+    }
     existing.writers.add(ws);
     if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
     // Reconnect recovery. The browser↔server WS drops on a tab/window switch (and
@@ -1240,6 +1246,13 @@ function pushReplayFrame(entry, frame) {
 function emitRawEvents(sessionId, entry, rawEvents) {
   const target = activeRemoteSessions.get(sessionId) || entry;
   let emitted = 0;
+  // A recovered gap that spans a /clear: the cleared turn must not resurface (same
+  // cut as history) — emit from the newest `conversation_reset` (its divider row) on.
+  let resetAt = -1;
+  for (let i = rawEvents.length - 1; i >= 0; i -= 1) {
+    if (rawEvents[i]?.type === 'conversation_reset') { resetAt = i; break; }
+  }
+  if (resetAt > 0) rawEvents = rawEvents.slice(resetAt);
   for (const raw of rawEvents) {
     if (emitted >= RC_TOPUP_EMIT_MAX) break;
     // Same subagent-sidechain filter as the live + history paths.
@@ -1905,15 +1918,46 @@ export async function getRemoteActiveModel(sessionId) {
  * @returns {Promise<{ uuid: string, conversationId: string, at: number } | null>}
  */
 export async function getLatestConversationReset(sessionId) {
+  return describeConversationReset(await findLatestConversationResetEvent(sessionId));
+}
+
+function describeConversationReset(raw) {
+  if (!raw) return null;
+  const conversationId = String(raw.new_conversation_id || raw.uuid || '');
+  return { uuid: String(raw.uuid || conversationId), conversationId, at: Date.parse(raw.created_at || raw.timestamp || '') };
+}
+
+async function findLatestConversationResetEvent(sessionId) {
   const events = await getSessionEventsCached(sessionId);
   for (let i = events.length - 1; i >= 0; i -= 1) {
-    const e = events[i];
-    if (e?.type === 'conversation_reset') {
-      const conversationId = String(e.new_conversation_id || e.uuid || '');
-      return { uuid: String(e.uuid || conversationId), conversationId, at: Date.parse(e.created_at || e.timestamp || '') };
-    }
+    if (events[i]?.type === 'conversation_reset') return events[i];
   }
   return null;
+}
+
+/**
+ * A /clear the live socket never delivered (socket silently stale at that moment).
+ * The clear service's own events-API polling then advances the shared cache past the
+ * reset, so the stall/top-up paths — which diff against that cache — never see it
+ * either: the replay buffer kept the cleared turn and re-flushed it to every client
+ * on its next re-subscribe. Apply the reset to the entry here instead: empty the
+ * buffer, end the turn, and send the divider + `complete` to current viewers.
+ * No-op when the socket already delivered it (uuid seen) or nothing is attached.
+ */
+function applyMissedConversationReset(sessionId, raw) {
+  const entry = activeRemoteSessions.get(sessionId);
+  if (!entry || !raw?.uuid || entry.seenEventUuids?.has(raw.uuid)) return false;
+  entry.seenEventUuids?.add(raw.uuid);
+  entry.turnOpen = false;
+  entry.replayBuffer = [];
+  let frames = [];
+  try { frames = (entry.normalize ? entry.normalize(raw, sessionId) : []) || []; } catch { frames = []; }
+  for (const frame of frames) fanOut(entry, frame);
+  const done = createNormalizedMessage({ kind: 'complete', exitCode: 0, sessionId, provider: 'claude' });
+  entry.replayBuffer.push(done);
+  fanOut(entry, done);
+  console.log('[rc] applied a /clear the live socket missed', { sessionId, resetUuid: raw.uuid });
+  return true;
 }
 
 const RC_RESET_POLL_MS = 500;
@@ -1932,9 +1976,16 @@ export async function waitForConversationReset(sessionId, { afterUuid = null, si
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     let latest = null;
-    try { latest = await getLatestConversationReset(sessionId); } catch { /* relay blip — poll again */ }
+    let raw = null;
+    try {
+      raw = await findLatestConversationResetEvent(sessionId);
+      latest = describeConversationReset(raw);
+    } catch { /* relay blip — poll again */ }
     if (latest && latest.uuid !== afterUuid
-        && !(Number.isFinite(latest.at) && latest.at < sinceMs - RC_RELAY_CLOCK_SKEW_MS)) return latest;
+        && !(Number.isFinite(latest.at) && latest.at < sinceMs - RC_RELAY_CLOCK_SKEW_MS)) {
+      applyMissedConversationReset(sessionId, raw);
+      return latest;
+    }
     if (Date.now() + RC_RESET_POLL_MS > deadline) return null;
     await new Promise((r) => setTimeout(r, RC_RESET_POLL_MS));
   }

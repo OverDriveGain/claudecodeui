@@ -147,3 +147,70 @@ test('history: cut at the newest conversation_reset, which renders as the divide
   assert.ok(!visible.some((v) => v.includes('/clear') || v.includes('Caveat') || v.includes('local-command')), 'command records stay hidden');
   assert.equal(history.hasMore, false);
 });
+
+const textOf = (f: Record<string, unknown>) => String(f.content ?? '');
+const waitForSocket = async (sid: string) => {
+  for (let i = 0; i < 50 && !socketsBySession.get(sid); i++) await new Promise((r) => setTimeout(r, 10));
+  const socket = socketsBySession.get(sid);
+  assert.ok(socket);
+  return socket;
+};
+
+test('missed reset: a /clear the socket never streamed still empties the replay buffer', async () => {
+  const sid = 'cse_missed_reset';
+  eventsBySession.set(sid, [user('u1', 'old question'), assistantText('a1', 'old answer'), result('r1')]);
+  const framesA: Array<Record<string, unknown>> = [];
+  await rc.attachSession(sid, { send: (f: Record<string, unknown>) => framesA.push(f) }, normalize);
+  const socket = await waitForSocket(sid);
+  // A turn streams live (buffered for replay) but never ends on the socket.
+  socket.send(JSON.stringify(user('u2', 'cleared question')));
+  socket.send(JSON.stringify(assistantText('a2', 'cleared answer')));
+  await new Promise((r) => setTimeout(r, 100));
+  // The /clear lands in the relay, but the (stale) socket never delivers it.
+  const startedAt = Date.now();
+  const snapshot = await rc.getLatestConversationReset(sid);
+  setTimeout(() => {
+    eventsBySession.set(sid, [...(eventsBySession.get(sid) || []), user('u2', 'cleared question'),
+      assistantText('a2', 'cleared answer'), reset('conv-missed'), ...clearRecords('m')]);
+  }, 100);
+  const got = await rc.waitForConversationReset(sid, { afterUuid: snapshot?.uuid ?? null, sinceMs: startedAt, timeoutMs: 3000 });
+  assert.equal(got?.conversationId, 'conv-missed');
+  assert.ok(framesA.some((f) => f.kind === 'system' && f.id === 'conv-missed'), 'viewer gets the divider');
+  // A keepalive re-subscribe must not resurrect the cleared turn.
+  const framesB: Array<Record<string, unknown>> = [];
+  await rc.attachSession(sid, { send: (f: Record<string, unknown>) => framesB.push(f) }, normalize);
+  assert.ok(!framesB.some((f) => textOf(f).includes('cleared')), `no pre-clear replay: ${framesB.map(textOf).join(' | ')}`);
+  assert.ok(framesB.some((f) => f.kind === 'complete'), 'turn-end still replayed');
+  rc.detachSession(sid);
+});
+
+test('top-up across a /clear: the recovered gap is cut at the reset', async () => {
+  const sid = 'cse_topup_reset';
+  eventsBySession.set(sid, [user('u1', 'first question'), assistantText('a1', 'first answer'), result('r1')]);
+  await rc.getSessionEventsCached(sid); // warm cache = pre-attach baseline
+  eventsBySession.set(sid, [...(eventsBySession.get(sid) || []),
+    user('u2', 'gap question'), assistantText('a2', 'gap answer'), result('r2'),
+    reset('conv-gap'), ...clearRecords('g')]);
+  const frames: Array<Record<string, unknown>> = [];
+  await rc.attachSession(sid, { send: (f: Record<string, unknown>) => frames.push(f) }, normalize);
+  for (let i = 0; i < 50 && !frames.some((f) => f.kind === 'complete'); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(frames.some((f) => f.kind === 'system' && f.id === 'conv-gap'), 'divider emitted');
+  assert.ok(!frames.some((f) => textOf(f).includes('gap ')), `pre-clear rows not emitted: ${frames.map(textOf).join(' | ')}`);
+  rc.detachSession(sid);
+});
+
+test('one writer per socket: re-subscribing the same socket does not duplicate frames', async () => {
+  const sid = 'cse_writer_dedupe';
+  eventsBySession.set(sid, [result('r0')]);
+  const raw = { readyState: 1, sent: [] as unknown[] };
+  const wrap = () => ({ ws: raw, send: (f: unknown) => raw.sent.push(f) });
+  await rc.attachSession(sid, wrap(), normalize);
+  await rc.attachSession(sid, wrap(), normalize);
+  await rc.attachSession(sid, wrap(), normalize);
+  const socket = await waitForSocket(sid);
+  raw.sent.length = 0;
+  socket.send(JSON.stringify(assistantText('a-once', 'exactly once')));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(raw.sent.filter((f) => (f as Record<string, unknown>).id === 'a-once_0' || textOf(f as Record<string, unknown>) === 'exactly once').length, 1);
+  rc.detachSession(sid);
+});
