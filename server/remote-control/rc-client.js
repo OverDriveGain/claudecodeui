@@ -1196,6 +1196,8 @@ async function emitMissedEventsAfterReconnect(sessionId, entry, preDropCount) {
  * working loader on every client until the next real turn).
  */
 function isCommandRecordEvent(m) {
+  // The `conversation_reset` marker a /clear writes is bookkeeping too.
+  if (m?.type === 'conversation_reset') return true;
   const content = m?.message?.content;
   if (m?.type === 'user') {
     const text = typeof content === 'string'
@@ -1250,7 +1252,7 @@ function emitRawEvents(sessionId, entry, rawEvents) {
       emitted += 1;
     }
   }
-  if (rawEvents.some((e) => e?.type === 'result')) {
+  if (rawEvents.some((e) => e?.type === 'result' || e?.type === 'conversation_reset')) {
     target.turnOpen = false;
     target.replayBuffer = [];
     const frame = createNormalizedMessage({ kind: 'complete', exitCode: 0, sessionId, provider: 'claude' });
@@ -1509,6 +1511,20 @@ async function openRemoteUpstream(sessionId, entry) {
     // its thoughts appear unsolicited. Drop them; the parent Task tool_use + its
     // result (both un-parented) still render the container.
     if (m.parent_tool_use_id) return;
+
+    // /clear (typed in the agent's terminal or delivered by the local-command
+    // hook): the agent started a new conversation. Drop the old turn's replay
+    // frames, render the reset row (normalizer) and end any loader now — the
+    // CLI's trailing records/result follow but need not be waited for.
+    if (m.type === 'conversation_reset') {
+      e0.replayBuffer = [];
+      e0.turnOpen = false;
+      try {
+        for (const frame of (entry.normalize ? entry.normalize(m, sessionId) : []) || []) emit(frame);
+      } catch { /* row is cosmetic; history renders it */ }
+      emit(createNormalizedMessage({ kind: 'complete', exitCode: 0, sessionId, provider: 'claude' }));
+      return;
+    }
 
     // Everything else is a Claude Agent SDK message — normalize via the injected
     // provider normalizer (kept out of this engine so it stays provider-agnostic).
@@ -1880,6 +1896,48 @@ export async function getRemoteActiveModel(sessionId) {
   }
   if (!seen) return null;
   return { model: catalogueModelFor(seen.modelId) || seen.modelId, modelId: seen.modelId, source: 'agent' };
+}
+
+/**
+ * The newest `conversation_reset` (written by /clear) in a session's relay
+ * events, or null. Used by the providers module's clear service to snapshot
+ * the reset that already exists before it delivers a new /clear.
+ * @returns {Promise<{ uuid: string, conversationId: string, at: number } | null>}
+ */
+export async function getLatestConversationReset(sessionId) {
+  const events = await getSessionEventsCached(sessionId);
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const e = events[i];
+    if (e?.type === 'conversation_reset') {
+      const conversationId = String(e.new_conversation_id || e.uuid || '');
+      return { uuid: String(e.uuid || conversationId), conversationId, at: Date.parse(e.created_at || e.timestamp || '') };
+    }
+  }
+  return null;
+}
+
+const RC_RESET_POLL_MS = 500;
+
+/**
+ * Wait until the relay records a `conversation_reset` other than `afterUuid`
+ * (null = none existed) and not older than `sinceMs` (minus clock skew), so a
+ * stale cache can't pass an old reset off as the new one. Polls the events API (cursor top-up), so it works with or
+ * without a live subscription. Resolves null on timeout. Used by the providers
+ * module's clear service after the local-command hook delivered "/clear".
+ * @param {string} sessionId
+ * @param {{ afterUuid?: string | null, sinceMs?: number, timeoutMs?: number }} [options]
+ * @returns {Promise<{ uuid: string, conversationId: string, at: number } | null>}
+ */
+export async function waitForConversationReset(sessionId, { afterUuid = null, sinceMs = 0, timeoutMs = 10_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let latest = null;
+    try { latest = await getLatestConversationReset(sessionId); } catch { /* relay blip — poll again */ }
+    if (latest && latest.uuid !== afterUuid
+        && !(Number.isFinite(latest.at) && latest.at < sinceMs - RC_RELAY_CLOCK_SKEW_MS)) return latest;
+    if (Date.now() + RC_RESET_POLL_MS > deadline) return null;
+    await new Promise((r) => setTimeout(r, RC_RESET_POLL_MS));
+  }
 }
 
 export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete }) {

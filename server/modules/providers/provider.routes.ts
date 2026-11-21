@@ -4,6 +4,7 @@ import { providerAuthService } from '@/modules/providers/services/provider-auth.
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { providerMcpService } from '@/modules/providers/services/mcp.service.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
+import { remoteSessionClearService } from '@/modules/providers/services/remote-session-clear.service.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
 import { sessionConversationsSearchService } from '@/modules/providers/services/session-conversations-search.service.js';
@@ -623,6 +624,21 @@ router.post(
     res.json(createApiSuccessResponse(
       stored ?? { provider, sessionId, model, effort: null, source: 'session' as const },
     ));
+  }),
+);
+
+/**
+ * Clears a live agent's conversation (cse_ ids): the server's local-command
+ * hook types "/clear" into the agent's terminal and this answers once the relay
+ * records the new conversation — `{ ok: true, conversationId }` — or a readable
+ * error (400/403/409/501/502/504, see remoteSessionClearService.clearSession).
+ */
+router.post(
+  '/:provider/sessions/:sessionId/clear',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = parseProvider(req.params.provider);
+    const sessionId = parseSessionId(req.params.sessionId);
+    res.json(createApiSuccessResponse(await remoteSessionClearService.clearSession(provider, sessionId)));
   }),
 );
 

@@ -8,3 +8,6 @@ export { providerModelsService } from './services/provider-models.service.js';
 
 export { initializeSessionsWatcher } from './services/sessions-watcher.service.js';
 export { closeSessionsWatcher } from './services/sessions-watcher.service.js';
+
+// remoteSessionClearService: used by the websocket chat.send path to run a typed "/clear" on a live agent.
+export { remoteSessionClearService } from './services/remote-session-clear.service.js';

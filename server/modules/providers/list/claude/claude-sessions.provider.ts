@@ -729,6 +729,23 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     const ts = raw.created_at || raw.timestamp || new Date().toISOString();
     const baseId = raw.uuid || generateMessageId('claude');
 
+    // Relay marker written when the agent ran /clear: the conversation restarts
+    // here. Rendered as a divider row; its id is the new conversation id, so the
+    // live frame, the clear endpoint's notice and history all upsert to one row.
+    if (raw.type === 'conversation_reset') {
+      messages.push(createNormalizedMessage({
+        id: raw.new_conversation_id || baseId,
+        sessionId,
+        timestamp: ts,
+        provider: PROVIDER,
+        kind: 'system',
+        content: 'Conversation cleared',
+        level: 'info',
+        isSystemNotice: true,
+      }));
+      return messages;
+    }
+
     /**
      * Claude writes a number of `system` rows to the transcript. Most are
      * internal bookkeeping the CLI never renders (turn_duration, stop_hook_summary,

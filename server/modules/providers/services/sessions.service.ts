@@ -111,7 +111,7 @@ export function deriveOpenTurn(events: unknown[]): { turnStartedAt: string; turn
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i] as Record<string, unknown> | null;
     if (!e || typeof e !== 'object') continue;
-    if (e.type === 'result') return null;
+    if (e.type === 'result' || e.type === 'conversation_reset') return null;
     if (e.type !== 'user' || e.isSynthetic === true || e.parent_tool_use_id) continue;
     const content = (e.message as Record<string, unknown> | undefined)?.content;
     if (Array.isArray(content) && content.some((p) => (p as Record<string, unknown>)?.type === 'tool_result')) {
@@ -138,6 +138,15 @@ export function deriveOpenTurn(events: unknown[]): { turnStartedAt: string; turn
     return { turnStartedAt: ts };
   }
   return null;
+}
+
+/** Index of the newest relay `conversation_reset` (written by /clear), or -1. */
+function findLastConversationResetIndex(events: unknown[]): number {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as Record<string, unknown> | null;
+    if (e && typeof e === 'object' && e.type === 'conversation_reset') return i;
+  }
+  return -1;
 }
 
 function resolveProjectDisplayName(
@@ -387,8 +396,12 @@ export const sessionsService = {
       const offset = Math.max(0, options.offset ?? 0);
 
       const events = await getRemoteSessionEventsCached(sessionId);
+      // A /clear restarts the agent's conversation: show only what follows the
+      // newest `conversation_reset` (the marker itself renders as the divider).
+      const resetIndex = findLastConversationResetIndex(events);
+      const visibleEvents = resetIndex >= 0 ? events.slice(resetIndex) : events;
       const normalized: NormalizedMessage[] = [];
-      for (const raw of events) {
+      for (const raw of visibleEvents) {
         // Skip subagent-internal events (Task sidechain): the relay stores a
         // subagent's own prompt/thinking/tools/result inline, each tagged with the
         // parent Task's tool_use_id. Locally these are folded under the Task tool,

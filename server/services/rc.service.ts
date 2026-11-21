@@ -279,6 +279,31 @@ export async function isAgentCaptureAllowed(sessionId: string): Promise<boolean>
 }
 
 /**
+ * Roster facts for one claude relay session the CURRENT user may see: the agent
+ * name (cleaned title), whether it is drivable (connected AND active) and its
+ * running flag. Checks the collapsed leaf list first, then every other visible
+ * session of a visible agent (a view can sit on a pre-restart id). null = not
+ * visible / unknown. Consumer: providers module's remote-session clear service
+ * (busy/offline gating + the local-command hook's agent-name argument).
+ */
+export async function getRemoteAgentState(
+  sessionId: string,
+): Promise<{ title: string; connected: boolean; running: boolean } | null> {
+  if (!sessionId) return null;
+  const agents = await listRemoteAgents();
+  const leaf = agents.find((a) => a.id === sessionId);
+  if (leaf) return { title: leaf.title, connected: leaf.connected, running: leaf.running };
+  const other = filterByUser(agentCache?.sessions ?? []).find((a) => a.id === sessionId) as
+    (RemoteAgent & { active?: boolean }) | undefined;
+  if (!other) return null;
+  return {
+    title: other.title,
+    connected: Boolean(other.connected && other.active),
+    running: other.running,
+  };
+}
+
+/**
  * The agent's working directory (session_context.cwd from the relay), or null.
  * Capture-gated so a browser can't read an arbitrary agent's path by guessing an id.
  * Used to point the file browser at the live agent's real directory.

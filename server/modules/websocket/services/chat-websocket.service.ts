@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { WebSocket } from 'ws';
 
 import { sessionsDb, userDb } from '@/modules/database/index.js';
-import { providerModelsService } from '@/modules/providers/index.js';
+import { providerModelsService, remoteSessionClearService } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import {
@@ -19,7 +19,7 @@ import type {
   ProviderPermissionDecision,
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
-import { parseIncomingJsonObject } from '@/shared/utils.js';
+import { AppError, createNormalizedMessage, parseIncomingJsonObject } from '@/shared/utils.js';
 // MYMU: session presence -> suppress mobile push while this conversation is open.
 import {
   markSessionPresence,
@@ -179,6 +179,39 @@ function readRequiredSessionId(data: AnyRecord): string | null {
 }
 
 /**
+ * Typed "/clear" on a live agent: answers with the same divider row the relay's
+ * `conversation_reset` renders as (id = new conversation id, so the live frame
+ * upserts onto it instead of duplicating), or an error row, then `complete`.
+ */
+async function runTypedRemoteClear(writer: WebSocketWriter, sessionId: string): Promise<void> {
+  writer.setSessionId(sessionId);
+  try {
+    const { conversationId } = await remoteSessionClearService.clearSession('claude', sessionId);
+    writer.send(createNormalizedMessage({
+      id: conversationId,
+      kind: 'system',
+      content: 'Conversation cleared',
+      level: 'info',
+      isSystemNotice: true,
+      sessionId,
+      provider: 'claude',
+    }));
+    writer.send(createNormalizedMessage({ kind: 'complete', exitCode: 0, sessionId, provider: 'claude' }));
+  } catch (error) {
+    const message = error instanceof AppError ? error.message : 'Couldn’t clear the conversation.';
+    if (!(error instanceof AppError)) console.error('[rc-clear] typed /clear failed', error);
+    writer.send(createNormalizedMessage({
+      kind: 'error',
+      content: message,
+      code: error instanceof AppError ? error.code : 'INTERNAL_ERROR',
+      sessionId,
+      provider: 'claude',
+    }));
+    writer.send(createNormalizedMessage({ kind: 'complete', exitCode: 1, sessionId, provider: 'claude' }));
+  }
+}
+
+/**
  * Handles `chat.send`: resolves the session row (provider, project path, and
  * provider-native id all come from the database — never from the client),
  * registers the run, and dispatches to the provider runtime.
@@ -200,6 +233,14 @@ async function handleChatSend(
   if (isRelaySession(sessionId)) {
     const command = typeof data.content === 'string' ? data.content : '';
     const clientOptions = (data.options ?? {}) as AnyRecord;
+    // A typed "/clear" (or /new, /reset) can't be relayed as text — the agent's
+    // CLI hands it to the model. Run it through the clear service (local-command
+    // hook) and end the "turn" here with a divider row or an error row.
+    if (remoteSessionClearService.isRemoteAgentSession('claude', sessionId)
+        && remoteSessionClearService.isClearCommand(command)) {
+      await runTypedRemoteClear(new WebSocketWriter(ws, userId), sessionId);
+      return;
+    }
     // MYMU F8: live-agent sends honor the per-user model block-list too — the
     // channel adapters now APPLY an explicit composer pick on the agent, so a
     // blocked model must be refused here exactly like a local session. Only an
