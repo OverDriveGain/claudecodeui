@@ -446,6 +446,20 @@ function stripImageSizeNotes(content: string): string {
 }
 
 /**
+ * Text pasted into the CLI's composer is recorded wrapped as
+ * `<pasted_content id="…">\n…\n</pasted_content id="…">` (long or multi-line
+ * pastes). Prompts typed into a live agent's terminal by the server arrive
+ * this way, as does anything a person pastes at the terminal — show the text
+ * as written. Typed text before a paste stays on its own line.
+ */
+function unwrapPastedContent(content: string): string {
+  return content.replace(
+    /\n*<pasted_content id="([^"]*)">\n([\s\S]*?)\n?<\/pasted_content id="\1">\n*/g,
+    (_match, _id: string, body: string, offset: number) => (offset > 0 ? `\n${body}\n` : `${body}\n`),
+  );
+}
+
+/**
  * The relay represents an empty assistant turn (e.g. the no-op reply after
  * /clear) as a literal "(no content)" text block — never render it.
  */
@@ -564,6 +578,7 @@ function normalizeUserTextRow(
   ts: string,
   injected: boolean,
 ): NormalizedMessage[] {
+  text = unwrapPastedContent(text);
   const localCommandPayload = parseLocalCommandPayload(text);
   if (localCommandPayload) {
     const displayText = buildLocalCommandDisplayText(localCommandPayload);

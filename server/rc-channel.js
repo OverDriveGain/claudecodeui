@@ -16,6 +16,7 @@ import {
 import { isAgentCaptureAllowed, listRemoteAgents } from './services/rc.service.js';
 import { landAttachments, fileReferralText } from './services/incoming-files.js';
 import { sessionsService } from './modules/providers/services/sessions.service.js';
+import { remoteSessionTypedInputService } from './modules/providers/index.js';
 import { createNormalizedMessage } from './shared/utils.js';
 import { notifyTurnCompleted } from './modules/notifications/index.js';
 
@@ -207,6 +208,9 @@ export async function queryRemoteChannel(command, options, writer) {
     // Composer model pick → set_model on the agent when not yet applied (rc-client dedupes).
     model: pickOption(opts.model),
     onTurnComplete: makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId),
+    // Type text prompts into the agent's terminal when this host can, so the
+    // agent hears the person (not a peer); otherwise the engine relays.
+    deliverTyped: remoteSessionTypedInputService.deliverPrompt,
   });
 }
 

@@ -1470,8 +1470,15 @@ async function openRemoteUpstream(sessionId, entry) {
         entry.seenEventUuids.delete(entry.seenEventUuids.values().next().value);
       }
     }
-    if (m.type === 'result') entry.turnOpen = false;
-    else if (m.type !== 'control_response' && !isCommandRecordEvent(m)) entry.turnOpen = true;
+    if (m.type === 'result') {
+      entry.turnOpen = false;
+      // A finished turn has no live permission prompt left; drop any we never
+      // saw answered (e.g. answered at the terminal) so typed sends aren't
+      // held back by a dialog that no longer exists.
+      for (const [rid, p] of pendingRemotePermissions) {
+        if (p.sessionId === sessionId) pendingRemotePermissions.delete(rid);
+      }
+    } else if (m.type !== 'control_response' && !isCommandRecordEvent(m)) entry.turnOpen = true;
     // Always write to the CURRENT subscriber set (rebound/extended on reconnect),
     // never just the writer captured when this upstream first opened.
     const e0 = activeRemoteSessions.get(sessionId) || entry;
@@ -1991,7 +1998,7 @@ export async function waitForConversationReset(sessionId, { afterUuid = null, si
   }
 }
 
-export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete }) {
+export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete, deliverTyped = null }) {
   if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
   // Announce the session id so the GUI binds its view to it (it opened the agent
   // leaf with no session id yet).
@@ -2035,7 +2042,27 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
       // A failed switch falls through to the send; GET active-model shows the truth.
       await setRemoteSessionModel(sessionId, model);
     }
-    const sent = await sendMessage(sessionId, content);
+    // Text-only prompts are typed into the agent's own terminal when this host
+    // can (deliverTyped → local-command hook): the CLI then records them as the
+    // human speaking. A relay post arrives peer-wrapped ("Another Claude session
+    // sent a message…") and the agent won't take it as the user's word. Falls
+    // back to the relay when typing doesn't apply (other host, no hook, open
+    // dialog, attachments as content blocks). A typing failure that may have
+    // left keystrokes behind is reported, never relayed on top (no double send).
+    let sent = null;
+    if (typeof content === 'string' && typeof deliverTyped === 'function') {
+      const typed = await deliverTyped(sessionId, content).catch((err) => ({
+        delivered: false, fallback: true, reason: err?.message || String(err),
+      }));
+      if (typed.delivered) {
+        sent = { ok: true, typed: true };
+      } else if (!typed.fallback) {
+        ws.send(createNormalizedMessage({ kind: 'error', content: typed.error, sessionId, provider: 'claude' }));
+        ws.send(createNormalizedMessage({ kind: 'complete', exitCode: 1, sessionId, provider: 'claude' }));
+        return { sessionId };
+      }
+    }
+    if (!sent) sent = await sendMessage(sessionId, content);
     if (sent.ok) {
       // Open the turn for the stall watchdog: if the subscribe socket is dead from
       // the start, NOTHING ever streams — the watchdog is then the only path that
@@ -2060,6 +2087,19 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
     }
   }
   return { sessionId };
+}
+
+/**
+ * True while the agent shows a permission/question prompt we know of. Its
+ * terminal is then in a dialog, so typed input (an Enter especially) would
+ * answer the dialog instead of reaching the composer. Consumer: the providers
+ * module's typed-input service, which relays instead in that case.
+ */
+export function hasPendingRemotePermission(sessionId) {
+  for (const p of pendingRemotePermissions.values()) {
+    if (p.sessionId === sessionId) return true;
+  }
+  return false;
 }
 
 /** Answer a permission prompt: send a control_response up the WS. requestId may carry the `rc:` prefix. */

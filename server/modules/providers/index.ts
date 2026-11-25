@@ -11,3 +11,6 @@ export { closeSessionsWatcher } from './services/sessions-watcher.service.js';
 
 // remoteSessionClearService: used by the websocket chat.send path to run a typed "/clear" on a live agent.
 export { remoteSessionClearService } from './services/remote-session-clear.service.js';
+
+// remoteSessionTypedInputService: used by rc-channel to type a live agent's prompts into its terminal (human origin).
+export { remoteSessionTypedInputService } from './services/remote-session-typed-input.service.js';

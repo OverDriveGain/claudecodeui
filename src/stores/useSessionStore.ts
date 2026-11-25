@@ -13,7 +13,7 @@ import { authenticatedFetch } from '../utils/api';
 import { hostForSession } from '../utils/remoteHosts';
 import type { LLMProvider } from '../types/app';
 
-import { removeOptimisticUserEchoes } from './sessionMessageReconciliation';
+import { canonicalUserText, removeOptimisticUserEchoes } from './sessionMessageReconciliation';
 import {
   buildSessionMessagesUrl,
   hasReachedCachedTailTimeBoundary,
@@ -768,14 +768,14 @@ export function useSessionStore() {
     // (local runtimes never do) — reconcile it onto the optimistic local_ row
     // instead of showing the message twice until the next server refresh.
     if (incoming.kind === 'text' && incoming.role === 'user' && !String(incoming.id).startsWith('local_')) {
-      const body = (incoming.content ?? '').trim();
+      const body = canonicalUserText(incoming.content ?? '');
       if (body) {
         const localIndex = slot.realtimeMessages.findIndex(
           (m) =>
             String(m.id).startsWith('local_') &&
             m.kind === 'text' &&
             m.role === 'user' &&
-            (m.content ?? '').trim() === body,
+            canonicalUserText(m.content ?? '') === body,
         );
         if (localIndex !== -1) {
           const next = [...slot.realtimeMessages];

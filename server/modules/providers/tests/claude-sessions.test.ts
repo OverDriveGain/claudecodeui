@@ -59,3 +59,21 @@ test('claude: the Skill tool result itself still reaches the UI', () => {
   assert.equal(messages[0].kind, 'tool_result');
   assert.equal(messages[0].toolId, 'toolu_1');
 });
+
+test('claude: pasted text recorded as <pasted_content> renders as written (typed-into-terminal prompts)', () => {
+  const provider = new ClaudeSessionsProvider();
+  const userText = (content: unknown, uuid: string) =>
+    provider
+      .normalizeMessage({ uuid, timestamp: '2026-11-24T10:00:00.000Z', origin: { kind: 'human' }, message: { role: 'user', content } }, SESSION_ID)
+      .filter((m) => m.kind === 'text' && m.role === 'user')
+      .map((m) => ({ content: m.content, injected: Boolean(m.isInjected) }));
+
+  const wrapped = '\n\n<pasted_content id="2b2c">\nline one\n\nline three\n</pasted_content id="2b2c">\n';
+  assert.deepEqual(userText(wrapped, 'p1'), [{ content: 'line one\n\nline three', injected: false }]);
+  assert.deepEqual(userText([{ type: 'text', text: wrapped }], 'p2'), [{ content: 'line one\n\nline three', injected: false }]);
+  // Text typed before the paste stays, on its own line.
+  assert.deepEqual(
+    userText('look at this:\n\n<pasted_content id="a1">\nerror: boom\n</pasted_content id="a1">\n', 'p3'),
+    [{ content: 'look at this:\nerror: boom', injected: false }],
+  );
+});

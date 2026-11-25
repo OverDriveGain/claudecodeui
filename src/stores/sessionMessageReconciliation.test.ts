@@ -68,3 +68,15 @@ test('keeps the existing optimistic text reconciliation behavior', () => {
 
   assert.deepEqual(removeOptimisticUserEchoes([persisted], [local]), []);
 });
+
+test('a terminal-typed echo claims the optimistic row despite CLI text changes', () => {
+  const zwsp = String.fromCodePoint(0x200b);
+  const local = createUserMessage('local_typed', '2026-11-24T10:00:00.000Z', {
+    content: `/compact\tthis${zwsp} please\r\nnext line e${String.fromCodePoint(0x301)}`,
+  });
+  const echo = createUserMessage('relay_echo', '2026-11-24T10:00:02.000Z', {
+    content: ` /compact    this please\nnext line ${String.fromCodePoint(0xe9)}`,
+  });
+
+  assert.deepEqual(removeOptimisticUserEchoes([echo], [local]), []);
+});

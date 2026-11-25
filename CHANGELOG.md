@@ -2,6 +2,12 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.35] — MyMu (2026-11-25)
+
+### Features
+
+* **Prompts to live agents arrive as the person, not a peer** — text-only messages sent from the web/phone to a live (`cse_`) agent are typed into the agent's own terminal through `RC_LOCAL_COMMAND_HOOK <agent> <cwd> --send` (prompt on stdin), so the CLI records them with human origin instead of wrapping them as "Another Claude session sent a message…". The relay is used instead when typing doesn't apply: no hook, hook exit 2/3 or spawn error, an open permission dialog, a prompt over 64 KiB, an offline agent, or image content blocks. Hook exit 4 or a timeout is reported as an error and never relayed on top (no double send). A leading `/` or `!` is defused; `/clear` and `/model x` keep their own routes. Pasted text recorded as `<pasted_content>` is shown as written, and clients match the echo on canonical text (NFC, invisible characters dropped, whitespace collapsed). Reference hook: `scripts/local-command-dtach.sh`.
+
 ## [1.37.29] — MyMu (2026-11-04)
 
 ### Features

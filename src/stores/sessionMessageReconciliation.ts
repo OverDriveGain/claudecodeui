@@ -10,10 +10,31 @@ type UserTurnFingerprint = {
   fileCount: number;
 };
 
+// Prompts sent to a live agent are typed into its terminal, and the CLI records
+// them slightly differently from what was sent: invisible characters dropped,
+// tabs expanded, NFC-composed, line endings unified (and a leading space added
+// before "/" or "!"). Compare on a canonical form so the echo still claims the
+// optimistic row.
+const INVISIBLE_FOR_MATCH = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
+// ZWJ/ZWNJ (emoji sequences, Persian) and variation selectors stay, as in the CLI.
+const isKeptForMatch = (c: string): boolean => {
+  const cp = c.codePointAt(0) ?? 0;
+  return cp === 0x200c || cp === 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f) || /\s/.test(c);
+};
+
+/** Canonical user text for echo matching (see INVISIBLE_FOR_MATCH). */
+export function canonicalUserText(text: string): string {
+  return text
+    .normalize('NFC')
+    .replace(INVISIBLE_FOR_MATCH, (c) => (isKeptForMatch(c) ? c : ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function userTurnFingerprint(message: NormalizedMessage): UserTurnFingerprint | null {
   if (message.kind !== 'text' || message.role !== 'user') return null;
 
-  const text = (message.content || '').trim();
+  const text = canonicalUserText(message.content || '');
   const imageCount = Array.isArray(message.images) ? message.images.length : 0;
   const fileCount = Array.isArray(message.files) ? message.files.length : 0;
   if (!text && imageCount === 0 && fileCount === 0) return null;

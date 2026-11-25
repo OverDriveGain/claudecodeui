@@ -1,10 +1,14 @@
-import { execFile } from 'node:child_process';
-
 import {
   getLatestConversationReset,
   getSessionEventsCached,
   waitForConversationReset,
 } from '@/remote-control/rc-client.js';
+import {
+  getLocalCommandHookPath,
+  lastHookStderrLine,
+  runLocalCommandHook,
+  type LocalCommandHookResult,
+} from '@/modules/providers/services/local-command-hook.service.js';
 import { deriveOpenTurn } from '@/modules/providers/services/sessions.service.js';
 import { getRemoteAgentCwd, getRemoteAgentState } from '@/services/rc.service.js';
 import type { LLMProvider } from '@/shared/types.js';
@@ -32,7 +36,7 @@ const CLEAR_COMMAND = '/clear';
 /** /clear and the aliases the Claude Code CLI accepts for it. */
 const CLEAR_COMMAND_PATTERN = /^\/(?:clear|new|reset)\s*$/i;
 
-type HookResult = { code: number | null; timedOut: boolean; stderr: string; spawnError?: string };
+type HookResult = LocalCommandHookResult;
 
 /** Everything the service touches outside itself, narrowed so tests can stub it. */
 type RemoteSessionClearDependencies = {
@@ -49,33 +53,10 @@ type RemoteSessionClearDependencies = {
 };
 
 const runHookProcess = (hookPath: string, args: string[], env: NodeJS.ProcessEnv): Promise<HookResult> =>
-  new Promise((resolve) => {
-    execFile(
-      hookPath,
-      args,
-      { env, timeout: HOOK_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 },
-      (error, _stdout, stderr) => {
-        const err = error as (NodeJS.ErrnoException & { killed?: boolean; code?: number | string }) | null;
-        if (!err) {
-          resolve({ code: 0, timedOut: false, stderr: String(stderr || '') });
-          return;
-        }
-        if (typeof err.code === 'string') {
-          // Spawn failure (ENOENT, EACCES, ...): the hook never ran.
-          resolve({ code: null, timedOut: false, stderr: '', spawnError: `${err.code}: ${err.message}` });
-          return;
-        }
-        resolve({
-          code: typeof err.code === 'number' ? err.code : null,
-          timedOut: Boolean(err.killed),
-          stderr: String(stderr || ''),
-        });
-      },
-    );
-  });
+  runLocalCommandHook(hookPath, args, { env, timeoutMs: HOOK_TIMEOUT_MS });
 
 const defaultDependencies: RemoteSessionClearDependencies = {
-  hookPath: () => process.env.RC_LOCAL_COMMAND_HOOK?.trim() || null,
+  hookPath: getLocalCommandHookPath,
   getAgentState: getRemoteAgentState,
   getAgentCwd: getRemoteAgentCwd,
   hasOpenTurn: async (sessionId) => deriveOpenTurn(await getSessionEventsCached(sessionId)) !== null,
@@ -86,10 +67,6 @@ const defaultDependencies: RemoteSessionClearDependencies = {
 
 const isRemoteAgentSessionId = (sessionId: string): boolean =>
   sessionId.startsWith('cse_') || sessionId.startsWith('session_');
-
-/** Last non-empty stderr line, trimmed to something a chat row can show. */
-const lastStderrLine = (stderr: string): string =>
-  stderr.split('\n').map((line) => line.trim()).filter(Boolean).at(-1)?.slice(0, 300) ?? '';
 
 /**
  * Creates the clear service. Consumers: providers routes
@@ -156,7 +133,7 @@ export const createRemoteSessionClearService = (
       });
     }
     if (hook.code !== 0) {
-      const reason = lastStderrLine(hook.stderr) || `the hook exited with code ${hook.code}`;
+      const reason = lastHookStderrLine(hook.stderr) || `the hook exited with code ${hook.code}`;
       console.warn('[rc-clear] local-command hook failed', { sessionId, agent: agent.title, code: hook.code, reason });
       throw new AppError(`Couldn’t deliver /clear to ${agent.title}: ${reason}`, {
         code: 'CLEAR_FAILED',
