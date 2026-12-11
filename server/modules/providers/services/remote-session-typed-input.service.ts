@@ -89,8 +89,6 @@ const isRemoteAgentSessionId = (sessionId: string): boolean =>
 export const createRemoteSessionTypedInputService = (overrides: Partial<TypedInputDependencies> = {}) => {
   const deps: TypedInputDependencies = { ...defaultDependencies, ...overrides };
 
-  const fallback = (reason: string): TypedDeliveryOutcome => ({ delivered: false, fallback: true, reason });
-
   return {
     /**
      * Types `text` into the agent's terminal. Never throws; see
@@ -98,6 +96,12 @@ export const createRemoteSessionTypedInputService = (overrides: Partial<TypedInp
      */
     deliverPrompt: async (sessionId: string, text: string): Promise<TypedDeliveryOutcome> => {
       const id = sessionId.trim();
+      // Every relay fallback is logged with its reason: the relayed prompt reaches
+      // the agent peer-wrapped, and without this line that looks like success.
+      const fallback = (reason: string, agentTitle?: string): TypedDeliveryOutcome => {
+        console.log('[rc-typed] relaying prompt instead of typing it', { sessionId: id, agent: agentTitle, reason });
+        return { delivered: false, fallback: true, reason };
+      };
       if (!isRemoteAgentSessionId(id)) return fallback('not a relay agent session');
       const hookPath = deps.hookPath();
       if (!hookPath) return fallback('no local-command hook configured');
@@ -117,13 +121,13 @@ export const createRemoteSessionTypedInputService = (overrides: Partial<TypedInp
       }
       if (hook.spawnError) {
         console.warn('[rc-typed] local-command hook could not run', { sessionId: id, hookPath, error: hook.spawnError });
-        return fallback(`hook could not run: ${hook.spawnError}`);
+        return fallback(`hook could not run: ${hook.spawnError}`, agent.title);
       }
       // 3 = no terminal for this agent here (it runs on another host or isn't
       // under the launcher); 2 = the hook refused the input (e.g. an older hook
       // without --send). Nothing was typed in either case.
       if (hook.code === HOOK_EXIT_NO_SESSION || hook.code === HOOK_EXIT_REJECTED) {
-        return fallback(lastHookStderrLine(hook.stderr) || `hook exited ${hook.code}`);
+        return fallback(`hook exit ${hook.code}: ${lastHookStderrLine(hook.stderr) || 'no reason given'}`, agent.title);
       }
       const reason = hook.timedOut
         ? `the terminal didn’t take the input within ${SEND_HOOK_TIMEOUT_MS / 1000}s`

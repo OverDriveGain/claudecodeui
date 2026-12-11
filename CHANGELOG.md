@@ -2,6 +2,13 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.36] — MyMu (2026-12-11)
+
+### Bug Fixes
+
+* **Typed delivery reaches agents of other tenants on the same host** — on a shared host (box) the MyMu service user (bti) only found dtach sockets in its own runtime dir, so prompts to agents run by another linux user (e.g. quotomate, uid 1012) fell back to the relay and arrived as "Another Claude session sent a message…", and `/clear` failed. The reference hook `scripts/local-command-dtach.sh` now, when `DTACH_TENANT_GROUP` is set, looks for `/run/user/<uid>/<agent>.sock` under each member of that group via passwordless `sudo -n -u <member>` and delivers as that member (exactly one owned live socket, else exit 3). Hook contract (args, stdin, exit codes) unchanged.
+* **Relay fallbacks are logged** — every time a prompt to a live agent is relayed instead of typed, the server logs `[rc-typed] relaying prompt instead of typing it` with the session, agent and reason (hook exit code + its stderr line), so a peer-wrapped delivery no longer looks like success in the logs.
+
 ## [1.37.35] — MyMu (2026-11-25)
 
 ### Features

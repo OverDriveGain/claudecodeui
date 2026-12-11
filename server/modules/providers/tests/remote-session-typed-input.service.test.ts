@@ -82,6 +82,24 @@ test('hook exit 3 (no terminal here), 2 (rejected) and spawn errors fall back to
   }
 });
 
+test('a relay fallback is logged with the hook exit code and its reason', async () => {
+  const logged: unknown[][] = [];
+  const original = console.log;
+  console.log = (...args: unknown[]) => { logged.push(args); };
+  try {
+    const out = await harness({ runHook: hookExit(3, 'no dtach socket for probe at /run/user/1/probe.sock\n') })
+      .service.deliverPrompt('cse_1', 'hi');
+    assert.equal(out.delivered === false && out.fallback && out.reason, 'hook exit 3: no dtach socket for probe at /run/user/1/probe.sock');
+  } finally {
+    console.log = original;
+  }
+  const line = logged.find((args) => args[0] === '[rc-typed] relaying prompt instead of typing it');
+  assert.ok(line, 'fallback logged');
+  assert.deepEqual(line[1], {
+    sessionId: 'cse_1', agent: 'probe', reason: 'hook exit 3: no dtach socket for probe at /run/user/1/probe.sock',
+  });
+});
+
 test('hook exit 4 or a timeout is reported, never relayed on top (could double-deliver)', async () => {
   const failed = await harness({ runHook: hookExit(4, 'dtach push failed (stale socket)\n') }).service.deliverPrompt('cse_1', 'hi');
   assert.equal(failed.delivered, false);

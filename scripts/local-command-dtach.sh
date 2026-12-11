@@ -30,6 +30,14 @@
 # Socket lookup: DTACH_SOCKET_TEMPLATE with "{name}" replaced by the agent name
 # (default: $XDG_RUNTIME_DIR/{name}.sock). Example:
 #   DTACH_SOCKET_TEMPLATE='/run/user/1000/agents-{name}.sock'
+#
+# Tenant agents (same host, another linux user): when the socket isn't ours and
+# DTACH_TENANT_GROUP names a group (e.g. mymu-users), each member's
+# /run/user/<uid>/<name>.sock is checked via passwordless `sudo -n -u <member>`;
+# exactly one live socket owned by that member -> delivered as that member
+# (`sudo -n -u <member> dtach -p`). None -> exit 3; several -> exit 3 (ambiguous).
+# The server has already authorized the caller for this agent; the hook only
+# finds its terminal. Requires sudoers: <service-user> ALL=(%<group>) NOPASSWD: ALL.
 set -euo pipefail
 
 MAX_PROMPT_BYTES=$((64 * 1024))
@@ -70,17 +78,36 @@ runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 template="${DTACH_SOCKET_TEMPLATE:-$runtime_dir/{name\}.sock}"
 socket="${template//\{name\}/$name}"
 
-if [[ ! -S "$socket" ]]; then
-  echo "no dtach socket for $name at $socket" >&2
-  exit 3
-fi
-if [[ ! -O "$socket" ]]; then
-  echo "socket $socket is not owned by uid $(id -u)" >&2
-  exit 3
-fi
 if ! command -v dtach >/dev/null 2>&1; then
   echo "dtach is not installed on this host" >&2
   exit 3
+fi
+
+as_user=()   # empty = our own socket; else (sudo -n -u <member>)
+if [[ ! -S "$socket" || ! -O "$socket" ]]; then
+  found=()
+  if [[ -n "${DTACH_TENANT_GROUP:-}" ]]; then
+    me="$(id -un)"
+    members="$(getent group "$DTACH_TENANT_GROUP" | cut -d: -f4 | tr ',' ' ')"
+    for member in $members; do
+      [[ "$member" == "$me" ]] && continue
+      uid="$(id -u "$member" 2>/dev/null)" || continue
+      candidate="/run/user/$uid/$name.sock"
+      if sudo -n -u "$member" test -S "$candidate" -a -O "$candidate" 2>/dev/null; then
+        found+=("$member:$candidate")
+      fi
+    done
+  fi
+  if (( ${#found[@]} == 0 )); then
+    echo "no dtach socket for $name at $socket${DTACH_TENANT_GROUP:+ or under any $DTACH_TENANT_GROUP member}" >&2
+    exit 3
+  fi
+  if (( ${#found[@]} > 1 )); then
+    echo "dtach socket for $name is ambiguous: ${found[*]}" >&2
+    exit 3
+  fi
+  as_user=(sudo -n -u "${found[0]%%:*}")
+  socket="${found[0]#*:}"
 fi
 
 keystrokes() {
@@ -101,8 +128,8 @@ keystrokes() {
 }
 
 # -p pushes stdin to the session and exits on EOF; timeout guards a wedged master.
-if ! keystrokes | timeout 15 dtach -p "$socket"; then
+if ! keystrokes | timeout 15 "${as_user[@]}" dtach -p "$socket"; then
   echo "dtach push to $socket failed (stale socket or no master)" >&2
   exit 4
 fi
-echo "typed ${command} into $name (${cwd:-unknown cwd}, session ${RC_SESSION_ID:-?})"
+echo "typed ${command} into $name${as_user:+ as ${as_user[3]}} (${cwd:-unknown cwd}, session ${RC_SESSION_ID:-?})"
