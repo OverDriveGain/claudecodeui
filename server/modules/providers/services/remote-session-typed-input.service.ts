@@ -1,5 +1,6 @@
 import { hasPendingRemotePermission } from '@/remote-control/rc-client.js';
 import {
+  buildLocalCommandHookEnv,
   getLocalCommandHookPath,
   HOOK_EXIT_NO_SESSION,
   HOOK_EXIT_REJECTED,
@@ -114,7 +115,7 @@ export const createRemoteSessionTypedInputService = (overrides: Partial<TypedInp
       if (!agent || !agent.connected) return fallback('agent not connected');
       const cwd = (await deps.getAgentCwd(id).catch(() => null)) || '';
 
-      const hook = await deps.runHook(hookPath, [agent.title, cwd, '--send'], { ...process.env, RC_SESSION_ID: id }, prompt);
+      const hook = await deps.runHook(hookPath, [agent.title, cwd, '--send'], buildLocalCommandHookEnv(id), prompt);
       if (hook.code === 0) {
         console.log('[rc-typed] prompt typed into agent terminal', { sessionId: id, agent: agent.title, bytes: prompt.length });
         return { delivered: true };

@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 
+import { currentLinuxUser } from '@/modules/mymu/index.js';
+
 /**
  * The operator-configured local-command hook (`RC_LOCAL_COMMAND_HOOK`).
  *
@@ -12,7 +14,10 @@ import { execFile } from 'node:child_process';
  *   hook <agent-name> <agent-cwd> <command>   type an allowlisted slash command
  *   hook <agent-name> <agent-cwd> --send      type the prompt read from stdin
  *
- * env RC_SESSION_ID = the relay session id. Exit codes: 0 delivered,
+ * env RC_SESSION_ID = the relay session id; RC_AGENT_LINUX_USER = the linux user
+ * the requesting account maps to (unset for owners/unmapped). On a shared host
+ * the hook may deliver into THAT user's terminal (sudo -n -u <user>) — never a
+ * scan of other tenants. Exit codes: 0 delivered,
  * 2 input rejected, 3 no live terminal for this agent on this host,
  * 4 delivery failed. Any other code (or a timeout) is a failure.
  */
@@ -37,6 +42,24 @@ export const HOOK_EXIT_NO_SESSION = 3;
  */
 export function getLocalCommandHookPath(): string | null {
   return process.env.RC_LOCAL_COMMAND_HOOK?.trim() || null;
+}
+
+/**
+ * The hook's environment: the server's own, plus RC_SESSION_ID and — when the
+ * requesting account maps to a linux user — RC_AGENT_LINUX_USER. Any inherited
+ * RC_AGENT_LINUX_USER is dropped first so an unmapped request can never pick
+ * up a stale owner. `linuxUser` defaults to the current request's account.
+ * Consumers: remote-session-clear and remote-session-typed-input services.
+ */
+export function buildLocalCommandHookEnv(
+  sessionId: string,
+  linuxUser: string | null = currentLinuxUser(),
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, RC_SESSION_ID: sessionId };
+  delete env.RC_AGENT_LINUX_USER;
+  const owner = linuxUser?.trim();
+  if (owner) env.RC_AGENT_LINUX_USER = owner;
+  return env;
 }
 
 // agent name -> tail of its hook queue. Two hooks typing into one terminal at

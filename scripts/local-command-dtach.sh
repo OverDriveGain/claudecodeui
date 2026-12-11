@@ -31,13 +31,15 @@
 # (default: $XDG_RUNTIME_DIR/{name}.sock). Example:
 #   DTACH_SOCKET_TEMPLATE='/run/user/1000/agents-{name}.sock'
 #
-# Tenant agents (same host, another linux user): when the socket isn't ours and
-# DTACH_TENANT_GROUP names a group (e.g. mymu-users), each member's
-# /run/user/<uid>/<name>.sock is checked via passwordless `sudo -n -u <member>`;
-# exactly one live socket owned by that member -> delivered as that member
-# (`sudo -n -u <member> dtach -p`). None -> exit 3; several -> exit 3 (ambiguous).
-# The server has already authorized the caller for this agent; the hook only
-# finds its terminal. Requires sudoers: <service-user> ALL=(%<group>) NOPASSWD: ALL.
+# Tenant agents (same host, another linux user): env RC_AGENT_LINUX_USER is the
+# linux user the REQUESTING account maps to (set by the server; unset for owners).
+# When our own socket is missing and that user matches ^[a-z_][a-z0-9_-]{0,31}$,
+# is not us, and is a member of DTACH_TENANT_GROUP (e.g. mymu-users), ONLY
+# /run/user/<their uid>/<name>.sock is checked and delivery runs as them
+# (`sudo -n -u <user> dtach -p`). Never a scan of other tenants: a user whose own
+# agent is down must not reach another tenant's same-named terminal. Anything
+# else -> own socket only, else exit 3. Requires sudoers:
+#   <service-user> ALL=(%<group>) NOPASSWD: ALL
 set -euo pipefail
 
 MAX_PROMPT_BYTES=$((64 * 1024))
@@ -83,31 +85,25 @@ if ! command -v dtach >/dev/null 2>&1; then
   exit 3
 fi
 
-as_user=()   # empty = our own socket; else (sudo -n -u <member>)
+as_user=()   # empty = our own socket; else (sudo -n -u <owner>)
 if [[ ! -S "$socket" || ! -O "$socket" ]]; then
-  found=()
-  if [[ -n "${DTACH_TENANT_GROUP:-}" ]]; then
-    me="$(id -un)"
-    members="$(getent group "$DTACH_TENANT_GROUP" | cut -d: -f4 | tr ',' ' ')"
-    for member in $members; do
-      [[ "$member" == "$me" ]] && continue
-      uid="$(id -u "$member" 2>/dev/null)" || continue
-      candidate="/run/user/$uid/$name.sock"
-      if sudo -n -u "$member" test -S "$candidate" -a -O "$candidate" 2>/dev/null; then
-        found+=("$member:$candidate")
-      fi
-    done
-  fi
-  if (( ${#found[@]} == 0 )); then
-    echo "no dtach socket for $name at $socket${DTACH_TENANT_GROUP:+ or under any $DTACH_TENANT_GROUP member}" >&2
+  owner="${RC_AGENT_LINUX_USER:-}"
+  group="${DTACH_TENANT_GROUP:-}"
+  if [[ -n "$owner" && -n "$group" && "$owner" =~ ^[a-z_][a-z0-9_-]{0,31}$ \
+        && "$owner" != "$(id -un)" ]] \
+     && getent group "$group" | cut -d: -f4 | tr ',' '\n' | grep -qxF -- "$owner" \
+     && owner_uid="$(id -u -- "$owner" 2>/dev/null)"; then
+    candidate="/run/user/$owner_uid/$name.sock"
+    if ! sudo -n -u "$owner" test -S "$candidate" -a -O "$candidate" 2>/dev/null; then
+      echo "no dtach socket for $name at $socket or $candidate" >&2
+      exit 3
+    fi
+    as_user=(sudo -n -u "$owner")
+    socket="$candidate"
+  else
+    echo "no dtach socket for $name at $socket" >&2
     exit 3
   fi
-  if (( ${#found[@]} > 1 )); then
-    echo "dtach socket for $name is ambiguous: ${found[*]}" >&2
-    exit 3
-  fi
-  as_user=(sudo -n -u "${found[0]%%:*}")
-  socket="${found[0]#*:}"
 fi
 
 keystrokes() {

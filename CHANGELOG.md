@@ -2,6 +2,12 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.37] — MyMu (2026-12-11)
+
+### Security
+
+* **Tenant delivery is scoped to the requesting account's own linux user** — the local-command hook now receives `RC_AGENT_LINUX_USER` (the linux user the requesting account maps to; unset for owners/unmapped accounts, and an inherited value is always dropped) for both typed prompts and `/clear`. The reference hook `scripts/local-command-dtach.sh` replaces 1.37.36's group scan: when its own socket is missing it checks ONLY `/run/user/<that user's uid>/<agent>.sock`, and only if the user matches `^[a-z_][a-z0-9_-]{0,31}$`, is not the runner, and is a member of `DTACH_TENANT_GROUP`; delivery runs as that user via `sudo -n -u`. A user whose own agent is down can no longer reach another tenant's same-named terminal. Args, stdin and exit codes unchanged.
+
 ## [1.37.36] — MyMu (2026-12-11)
 
 ### Bug Fixes

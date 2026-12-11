@@ -4,6 +4,7 @@ import {
   waitForConversationReset,
 } from '@/remote-control/rc-client.js';
 import {
+  buildLocalCommandHookEnv,
   getLocalCommandHookPath,
   lastHookStderrLine,
   runLocalCommandHook,
@@ -115,10 +116,7 @@ export const createRemoteSessionClearService = (
     const before = await deps.getLatestReset(sessionId).catch(() => null);
     const startedAt = Date.now();
     const cwd = (await deps.getAgentCwd(sessionId).catch(() => null)) || '';
-    const hook = await deps.runHook(hookPath, [agent.title, cwd, CLEAR_COMMAND], {
-      ...process.env,
-      RC_SESSION_ID: sessionId,
-    });
+    const hook = await deps.runHook(hookPath, [agent.title, cwd, CLEAR_COMMAND], buildLocalCommandHookEnv(sessionId));
     if (hook.spawnError) {
       console.warn('[rc-clear] local-command hook could not run', { sessionId, hookPath, error: hook.spawnError });
       throw new AppError(`The server’s local-command hook could not run (${hook.spawnError}).`, {
