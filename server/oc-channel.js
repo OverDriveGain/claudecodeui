@@ -12,6 +12,7 @@ import {
   abortOcSession,
   resolveOcPermission,
   isActiveOcSession,
+  parseOcId,
   emitOutstandingOcPermission,
   isOcSessionId,
 } from './remote-control/oc-client.js';
@@ -20,6 +21,7 @@ import { landAttachments, fileReferralText } from './services/incoming-files.js'
 import { sessionsService } from './modules/providers/services/sessions.service.js';
 import { providerRegistry } from './modules/providers/provider.registry.js';
 import { createNormalizedMessage } from './shared/utils.js';
+import { makeTurnCompleteNotifier, resolveAgentTitle } from './rc-channel.js';
 
 // Live SSE frames arrive as one { info, part } pair; render them through the
 // SAME normalizer local OpenCode sessions use (normalizeApiMessages), so a live
@@ -82,9 +84,16 @@ export async function queryOcChannel(command, options, writer) {
       provider: 'opencode',
     }));
   }
+  // Mobile push when this driven turn completes — fired from the engine's
+  // session frame stream, not this writer (pruned when the app backgrounds).
+  // Title = the agent's roster name; a non-leaf session falls back to the
+  // agent name in its id.
+  const agentTitle = (await resolveAgentTitle(sessionId)) || parseOcId(sessionId)?.agent || null;
+  const driverUserId = writer && writer.userId != null ? writer.userId : null;
   return driveOcSession({
     ws: writer,
     sessionId,
+    onTurnComplete: makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId, { provider: 'opencode', label: 'opencode' }),
     command: outCommand,
     normalize: normalizeOpenCode,
     // Composer picks → prompt_async body (model:{providerID,modelID}, variant).

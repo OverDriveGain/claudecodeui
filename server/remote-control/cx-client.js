@@ -34,6 +34,7 @@ import os from 'os';
 import crypto from 'crypto';
 import { WebSocket } from 'ws';
 import { createNormalizedMessage } from '../shared/utils.js';
+import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 
 const CX_PREFIX = 'cxs_';
@@ -550,6 +551,9 @@ function pushReplayFrame(entry, frame) {
 }
 
 function emitFrame(entry, frame) {
+  // Turn-completion push observer: sees the session stream even with zero
+  // live writers (backgrounded app) — exactly when the push is wanted.
+  noteTurnNotifyFrame(entry, frame);
   pushReplayFrame(entry, frame);
   fanOut(entry, frame);
 }
@@ -846,7 +850,7 @@ async function handleCxSlashCommand({ ws, sessionId, parsed, name }) {
 }
 
 /** Send one user turn to the agent's thread. */
-export async function driveCxSession({ ws, sessionId, command, model, effort }) {
+export async function driveCxSession({ ws, sessionId, command, model, effort, onTurnComplete }) {
   // Composer picks → the protocol's per-turn overrides ("for this turn and
   // subsequent turns"). Only sent when the user picked something concrete;
   // approval/sandbox policy is deliberately NOT overridable from the chat —
@@ -873,6 +877,11 @@ export async function driveCxSession({ ws, sessionId, command, model, effort }) 
     await handleCxSlashCommand({ ws, sessionId, parsed, name: slash[1].toLowerCase() });
     return;
   }
+  // Arm the turn-completion push on the session entry (fires from emitFrame,
+  // independent of this writer). The placeholder entry is the one mirrored onto
+  // the real thread id below, so arming it covers a fresh thread too.
+  const notifyEntry = sessionEntry(sessionId, { create: true });
+  armTurnNotify(notifyEntry, onTurnComplete, command);
   try {
     if (parsed.thread === 'none') {
       // Registered agent with no thread yet: start one and drive it. The GUI
@@ -907,6 +916,7 @@ export async function driveCxSession({ ws, sessionId, command, model, effort }) 
     const entry = sessionEntry(sessionId, { create: true });
     entry.turnOpen = true;
   } catch (err) {
+    notifyEntry.turnNotify = null;
     fail(`Message not delivered to codex agent "${parsed.agent}": ${err.message}`);
   }
 }

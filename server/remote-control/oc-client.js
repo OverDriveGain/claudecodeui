@@ -27,6 +27,7 @@ import os from 'os';
 import http from 'http';
 import crypto from 'crypto';
 import { createNormalizedMessage } from '../shared/utils.js';
+import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 
 const OC_PREFIX = 'ocs_';
@@ -326,6 +327,9 @@ function pushReplayFrame(entry, frame) {
 }
 
 function emitFrame(entry, frame) {
+  // Turn-completion push observer: sees the session stream even with zero
+  // live writers (backgrounded app) — exactly when the push is wanted.
+  noteTurnNotifyFrame(entry, frame);
   pushReplayFrame(entry, frame);
   fanOut(entry, frame);
 }
@@ -667,7 +671,7 @@ async function handleOcSlashCommand({ ws, sessionId, parsed, reg, name, args }) 
 }
 
 /** Send one user turn to the agent's own queue (fire-and-forget on the server). */
-export async function driveOcSession({ ws, sessionId, command, normalize, model, effort }) {
+export async function driveOcSession({ ws, sessionId, command, normalize, model, effort, onTurnComplete }) {
   const parsed = parseOcId(sessionId);
   if (!parsed) throw new Error(`not an opencode session id: ${sessionId}`);
   const reg = registration(parsed.agent);
@@ -690,6 +694,10 @@ export async function driveOcSession({ ws, sessionId, command, normalize, model,
     });
     return;
   }
+  // Arm the turn-completion push on the session entry (fires from emitFrame,
+  // independent of this writer). Disarmed if the prompt never gets through.
+  const notifyEntry = sessionEntry(sessionId, { create: true });
+  armTurnNotify(notifyEntry, onTurnComplete, command);
   try {
     const body = { parts: [{ type: 'text', text: command || '' }] };
     // Composer model pick: MyMu's opencode catalog values are
@@ -709,6 +717,7 @@ export async function driveOcSession({ ws, sessionId, command, normalize, model,
     const entry = sessionEntry(sessionId, { create: true });
     entry.turnOpen = true;
   } catch (err) {
+    notifyEntry.turnNotify = null;
     fail(`Message not delivered to opencode agent "${parsed.agent}": ${err.message}`);
   }
 }

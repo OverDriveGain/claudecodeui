@@ -29,22 +29,28 @@ import { notifyTurnCompleted } from './modules/notifications/index.js';
  * moment we want the push — so the old writer-monkeypatch approach either never
  * fired (socket gone) or was presence-suppressed (socket still open). Fully
  * guarded: a notify failure can never disturb the conversation stream.
+ *
+ * Shared with the live OpenCode / Codex adapters (oc-channel, cx-channel):
+ * `provider` is the push's provider, `label` names the engine in the log line.
+ * Their engines pass the turn's actual session id as the second argument (a
+ * fresh Codex thread replaces its placeholder id mid-turn).
  */
-function makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId) {
+export function makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId, { provider = 'claude', label = 'relay' } = {}) {
   if (driverUserId == null) return undefined;
-  return (preview) => {
+  return (preview, actualSessionId) => {
+    const sid = actualSessionId || sessionId;
     try {
-      console.log('[push] relay turn complete — notifying driver', {
+      console.log(`[push] ${label} turn complete — notifying driver`, {
         userId: driverUserId,
-        sessionId,
+        sessionId: sid,
         agentTitle: agentTitle || null,
         previewLen: preview ? preview.length : 0,
       });
       notifyTurnCompleted({
         userId: driverUserId,
-        provider: 'claude',
-        sessionId,
-        projectId: `remote:${sessionId}`,
+        provider,
+        sessionId: sid,
+        projectId: `remote:${sid}`,
         // The agent's own name (resolved from the rc roster) is the push
         // title — so the notification reads "Zohreh" rather than "Claude".
         sessionName: agentTitle || null,
@@ -63,7 +69,7 @@ function makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId) {
  * request, so this is effectively free. Best-effort: null on any miss/error,
  * which lets the push fall back to the provider label.
  */
-async function resolveAgentTitle(sessionId) {
+export async function resolveAgentTitle(sessionId) {
   try {
     const agents = await listRemoteAgents();
     const hit = agents.find((a) => a.id === sessionId);

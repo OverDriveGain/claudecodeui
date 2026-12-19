@@ -2,6 +2,12 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.38] — MyMu (2026-12-19)
+
+### Bug Fixes
+
+* **Push notifications for live OpenCode and Codex agents** — a turn you send to a live OpenCode (`ocs_…`) or Codex (`cxs_…`) agent now sends the same turn-complete push (APNs / UnifiedPush) as a Claude agent: once per driven turn, titled with the agent's roster name, with the reply preview, `provider` `opencode` / `codex`, `projectId` `remote:<session id>`, and the same presence suppression. The completion is observed on the session's frame stream (new `server/remote-control/turn-notify.js`), not the per-request socket, so it still fires after the app backgrounds and its socket is pruned. A failed or aborted turn sends nothing. Logged as `[push] opencode turn complete — notifying driver` / `[push] codex turn complete — notifying driver`.
+
 ## [1.37.37] — MyMu (2026-12-11)
 
 ### Security

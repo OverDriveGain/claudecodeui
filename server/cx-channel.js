@@ -13,11 +13,13 @@ import {
   abortCxSession,
   resolveCxPermission,
   isActiveCxSession,
+  parseCxId,
   isCxSessionId,
 } from './remote-control/cx-client.js';
 import { isAgentCaptureAllowed } from './services/rc.service.js';
 import { landAttachments, fileReferralText } from './services/incoming-files.js';
 import { createNormalizedMessage } from './shared/utils.js';
+import { makeTurnCompleteNotifier, resolveAgentTitle } from './rc-channel.js';
 
 export { isCxSessionId };
 
@@ -67,9 +69,16 @@ export async function queryCxChannel(command, options, writer) {
       provider: 'codex',
     }));
   }
+  // Mobile push when this driven turn completes — fired from the engine's
+  // session frame stream, not this writer (pruned when the app backgrounds).
+  // Title = the agent's roster name; a non-leaf session falls back to the
+  // agent name in its id.
+  const agentTitle = (await resolveAgentTitle(sessionId)) || parseCxId(sessionId)?.agent || null;
+  const driverUserId = writer && writer.userId != null ? writer.userId : null;
   return driveCxSession({
     ws: writer,
     sessionId,
+    onTurnComplete: makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId, { provider: 'codex', label: 'codex' }),
     command: outCommand,
     // Composer picks → turn/start per-turn overrides (protocol: model, effort).
     model: pickOption(opts.model),
