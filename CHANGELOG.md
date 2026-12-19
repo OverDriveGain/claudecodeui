@@ -2,6 +2,13 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.39] — MyMu (2026-12-19)
+
+### Bug Fixes
+
+* **Live OpenCode and Codex agents report the model they actually run** — `GET /api/providers/:provider/sessions/:id/active-model` on an `ocs_…` / `cxs_…` id no longer falls through to the catalog default (a DeepSeek agent read as `opencode/gpt-5.6-terra`). OpenCode: read from the agent's newest messages (assistant `providerID/modelID` → `model` = `modelId` = `'<providerID>/<modelID>'`, `source: 'agent'`; an unanswered prompt carrying a different model → `source: 'pending'`, `modelId: null`). Codex: the thread's own `model` (`thread/read`). Nothing known (unregistered agent, empty session, hidden from this user) → `model: null`, `modelId: null`, `source: 'unknown'` — never a catalog guess. `requestedModel` is ignored for these ids.
+* **Model picks on live OpenCode and Codex agents** — `POST …/active-model` on an `ocs_…` / `cxs_…` id holds the pick for the agent's next turn (neither harness can switch out-of-band) and answers `source: 'pending', applied: false`; GET reports it as pending until the agent's messages/thread show it. The next send that carries no model of its own applies it (prompt_async `model` / turn/start `model` override). `'default'` drops a held pick and answers with what the agent runs. Hidden agents → 403, as for Claude agents.
+
 ## [1.37.38] — MyMu (2026-12-19)
 
 ### Bug Fixes

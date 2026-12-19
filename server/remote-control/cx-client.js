@@ -415,6 +415,48 @@ export async function getCxSessionRows(sessionId) {
   return loadItems(parsed.agent, parsed.thread);
 }
 
+// ── active model ────────────────────────────────────────────────────────────
+
+/**
+ * Composer picks made through POST active-model (`sessionId` → { model, at }).
+ * Codex applies a model as a turn/start override ("this turn and subsequent"),
+ * so a pick is held here and applied to the next turn that carries none.
+ * In-memory on purpose: after a restart the agent's thread is the truth.
+ */
+const pickedCxModels = new Map();
+
+/** Hold a composer pick for the next turn ('default' drops any held pick). */
+export function setCxSessionModel(sessionId, model) {
+  if (!parseCxId(sessionId)) return false;
+  if (!model || model === 'default') pickedCxModels.delete(sessionId);
+  else pickedCxModels.set(sessionId, { model, at: Date.now() });
+  return true;
+}
+
+/**
+ * Which model a live Codex agent runs, for GET active-model: the thread's own
+ * `model` ("current configured model when loaded, otherwise the latest
+ * persisted model"). A held pick the thread doesn't show yet reads as
+ * 'pending'. Never the catalog default: null when nothing is known.
+ * @returns {Promise<{ model: string, modelId: string | null, source: 'agent' | 'pending' } | null>}
+ */
+export async function getCxActiveModel(sessionId) {
+  const parsed = parseCxId(sessionId);
+  if (!parsed) return null;
+  let seen = null;
+  if (parsed.thread !== 'none' && registration(parsed.agent)) {
+    try {
+      const res = await cxRpc(parsed.agent, 'thread/read', { threadId: parsed.thread });
+      const model = res?.thread?.model;
+      seen = typeof model === 'string' && model ? model : null;
+    } catch { seen = null; }
+  }
+  const picked = pickedCxModels.get(sessionId) || null;
+  if (picked && picked.model !== seen) return { model: picked.model, modelId: null, source: 'pending' };
+  if (picked) pickedCxModels.delete(sessionId);
+  return seen ? { model: seen, modelId: seen, source: 'agent' } : null;
+}
+
 // ── item translation ─────────────────────────────────────────────────────────
 //
 // One ThreadItem → GUI frames. Used for BOTH history rows and live
@@ -850,7 +892,9 @@ async function handleCxSlashCommand({ ws, sessionId, parsed, name }) {
 }
 
 /** Send one user turn to the agent's thread. */
-export async function driveCxSession({ ws, sessionId, command, model, effort, onTurnComplete }) {
+export async function driveCxSession({ ws, sessionId, command, model: sentModel, effort, onTurnComplete }) {
+  // A pick held from POST active-model applies when the send carries none.
+  const model = (typeof sentModel === 'string' && sentModel) ? sentModel : pickedCxModels.get(sessionId)?.model;
   // Composer picks → the protocol's per-turn overrides ("for this turn and
   // subsequent turns"). Only sent when the user picked something concrete;
   // approval/sandbox policy is deliberately NOT overridable from the chat —
@@ -904,6 +948,7 @@ export async function driveCxSession({ ws, sessionId, command, model, effort, on
         input: [{ type: 'text', text: command || '' }],
         ...turnOverrides,
       }, { timeout: 30000 });
+      pickedCxModels.delete(sessionId);
       placeholder.turnOpen = true;
       return;
     }
@@ -913,6 +958,7 @@ export async function driveCxSession({ ws, sessionId, command, model, effort, on
       input: [{ type: 'text', text: command || '' }],
       ...turnOverrides,
     }, { timeout: 30000 });
+    pickedCxModels.delete(sessionId); // applied (or superseded by this send's own pick)
     const entry = sessionEntry(sessionId, { create: true });
     entry.turnOpen = true;
   } catch (err) {

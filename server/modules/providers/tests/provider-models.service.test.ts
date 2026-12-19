@@ -105,6 +105,7 @@ const createTestService = (options: {
   activeModel?: (provider: LLMProvider, sessionId?: string) => string;
   onCatalogRead?: (provider: LLMProvider) => void;
   remote?: ReturnType<typeof createRemoteStub>['remote'];
+  live?: ReturnType<typeof createLiveStub>['live'];
 } = {}) => {
   const catalog = options.catalog ?? createCatalogStore();
   const sessions = options.sessions ?? createSessionStore();
@@ -112,6 +113,7 @@ const createTestService = (options: {
     catalog,
     sessions,
     remote: options.remote,
+    live: options.live,
     resolveProvider: (provider) => ({
       models: {
         getSupportedModels: async () => {
@@ -460,4 +462,93 @@ test('B: a failed remote switch surfaces a readable error with a fitting status'
     (error) => error instanceof AppError && error.statusCode === 403,
   );
   assert.equal(hidden.switches.length, 0, 'a hidden agent is never driven');
+});
+
+/** Stub OpenCode / Codex engines: what the agent reports, which picks were held. */
+const createLiveStub = (options: {
+  reported?: { model: string; modelId: string | null; source: 'agent' | 'pending' } | null;
+} = {}) => {
+  const held: Array<{ sessionId: string; model: string }> = [];
+  return {
+    held,
+    live: {
+      getActiveModel: async () => options.reported ?? null,
+      holdModel: (sessionId: string, model: string) => {
+        held.push({ sessionId, model });
+        return true;
+      },
+    },
+  };
+};
+
+test('C: a live OpenCode/Codex agent reports its own model, never the catalog default', async () => {
+  const reported = { model: 'deepseek/deepseek-v4-pro', modelId: 'deepseek/deepseek-v4-pro', source: 'agent' as const };
+  const { service } = createTestService({ remote: createRemoteStub().remote, live: createLiveStub({ reported }).live });
+  const resolved = await service.resolveSessionModel('opencode', {
+    sessionId: 'ocs_env-ds_ses_abc',
+    requestedModel: 'opencode/gpt-5.6-terra',
+  });
+  assert.deepEqual(resolved, {
+    provider: 'opencode', sessionId: 'ocs_env-ds_ses_abc', effort: null, ...reported,
+  });
+
+  for (const sessionId of ['ocs_env-ds_ses_abc', 'cxs_env-codex_0199']) {
+    const unknown = createTestService({ remote: createRemoteStub().remote, live: createLiveStub({ reported: null }).live });
+    assert.deepEqual(
+      await unknown.service.resolveSessionModel('opencode', { sessionId, requestedModel: 'x/y' }),
+      { provider: 'opencode', sessionId, model: null, modelId: null, effort: null, source: 'unknown' },
+    );
+  }
+
+  const hidden = createTestService({
+    remote: createRemoteStub({ allowed: false }).remote,
+    live: createLiveStub({ reported }).live,
+  });
+  const hiddenResolved = await hidden.service.resolveSessionModel('codex', { sessionId: 'cxs_env-codex_0199' });
+  assert.equal(hiddenResolved.model, null, 'a hidden agent leaks nothing');
+  assert.equal(hiddenResolved.source, 'unknown');
+});
+
+test('C: a pick on a live OpenCode/Codex agent is held for its next turn', async () => {
+  const stub = createLiveStub();
+  const { service, sessions } = createTestService({ remote: createRemoteStub().remote, live: stub.live });
+  assert.equal(service.isRemoteAgentSession('opencode', 'ocs_env-ds_ses_abc'), true);
+  assert.equal(service.isRemoteAgentSession('codex', 'cxs_env-codex_0199'), true);
+  const applied = await service.applyRemoteSessionModel('opencode', 'ocs_env-ds_ses_abc', 'deepseek/deepseek-v4-flash');
+  assert.deepEqual(applied, {
+    provider: 'opencode',
+    sessionId: 'ocs_env-ds_ses_abc',
+    model: 'deepseek/deepseek-v4-flash',
+    modelId: null,
+    effort: null,
+    source: 'pending',
+    applied: false,
+  });
+  assert.deepEqual(stub.held, [{ sessionId: 'ocs_env-ds_ses_abc', model: 'deepseek/deepseek-v4-flash' }]);
+  assert.equal(sessions.sessions.size, 0);
+
+  // 'default' drops the held pick and answers with what the agent runs.
+  const reporting = createLiveStub({ reported: { model: 'gpt-6.2-astra', modelId: 'gpt-6.2-astra', source: 'agent' } });
+  const { service: codexService } = createTestService({ remote: createRemoteStub().remote, live: reporting.live });
+  assert.deepEqual(await codexService.applyRemoteSessionModel('codex', 'cxs_env-codex_0199', 'default'), {
+    provider: 'codex',
+    sessionId: 'cxs_env-codex_0199',
+    effort: null,
+    model: 'gpt-6.2-astra',
+    modelId: 'gpt-6.2-astra',
+    source: 'agent',
+    applied: false,
+  });
+  assert.deepEqual(reporting.held, [{ sessionId: 'cxs_env-codex_0199', model: 'default' }]);
+
+  const hidden = createLiveStub();
+  const { service: hiddenService } = createTestService({
+    remote: createRemoteStub({ allowed: false }).remote,
+    live: hidden.live,
+  });
+  await assert.rejects(
+    () => hiddenService.applyRemoteSessionModel('codex', 'cxs_env-codex_0199', 'gpt-6.2-astra'),
+    (error) => error instanceof AppError && error.statusCode === 403,
+  );
+  assert.equal(hidden.held.length, 0);
 });

@@ -292,6 +292,84 @@ export async function getOcSessionRows(sessionId) {
   return loadRows(parsed.agent, parsed.ses);
 }
 
+// ── active model ────────────────────────────────────────────────────────────
+//
+// What a live agent runs comes from its own messages: every assistant message
+// records providerID/modelID, every user message records the model its turn
+// was sent with. Model strings use MyMu's opencode catalog form
+// '<providerID>/<modelID>'.
+
+/**
+ * Composer picks made through POST active-model (`sessionId` → { model, at }).
+ * opencode has no out-of-band model switch — the model rides on each prompt —
+ * so a pick is held here and applied to the next prompt that carries none.
+ * In-memory on purpose: after a restart the agent's messages are the truth.
+ */
+const pickedOcModels = new Map();
+const OC_MODEL_SCAN_ROWS = 20;
+
+const ocModelOf = (info) => {
+  if (!info) return null;
+  const src = info.role === 'assistant' ? info : info.role === 'user' ? info.model : null;
+  return src && src.providerID && src.modelID ? `${src.providerID}/${src.modelID}` : null;
+};
+
+/** Hold a composer pick for the next prompt ('default' drops any held pick). */
+export function setOcSessionModel(sessionId, model) {
+  if (!parseOcId(sessionId)) return false;
+  if (!model || model === 'default') pickedOcModels.delete(sessionId);
+  else pickedOcModels.set(sessionId, { model, at: Date.now() });
+  return true;
+}
+
+/**
+ * Which model a live OpenCode agent runs, for GET active-model. Never the
+ * catalog default: null when neither the agent's messages nor a held pick say.
+ *   - a held pick no prompt has carried yet → the pick, source 'pending'
+ *     ('agent' when the agent already replies with that model);
+ *   - newest message is a prompt still being answered with a different model
+ *     than the last reply → that prompt's model, source 'pending';
+ *   - otherwise the newest reply's model, source 'agent'.
+ * @returns {Promise<{ model: string, modelId: string | null, source: 'agent' | 'pending' } | null>}
+ */
+export async function getOcActiveModel(sessionId) {
+  const parsed = parseOcId(sessionId);
+  if (!parsed) return null;
+  const reg = registration(parsed.agent);
+  let rows = null;
+  if (reg) {
+    try {
+      // Newest rows only; deliberately NOT getOcSessionRows (that would
+      // overwrite the full offline cache with this short tail).
+      rows = await ocRequest(reg, 'GET', `/session/${encodeURIComponent(parsed.ses)}/message?limit=${OC_MODEL_SCAN_ROWS}`);
+    } catch { rows = null; }
+  }
+  if (!Array.isArray(rows)) rows = await loadRows(parsed.agent, parsed.ses);
+  let reply = null;
+  let prompt = null;
+  for (let i = rows.length - 1; i >= 0 && !(reply && prompt); i -= 1) {
+    const info = rows[i]?.info;
+    const model = ocModelOf(info);
+    if (!model) continue;
+    const at = Number(info.time?.created) || 0;
+    if (info.role === 'assistant') reply = reply || { model, at };
+    else prompt = prompt || { model, at };
+  }
+  const picked = pickedOcModels.get(sessionId) || null;
+  if (picked && prompt && prompt.at >= picked.at) pickedOcModels.delete(sessionId); // sent since
+  else if (picked) {
+    return picked.model === reply?.model
+      ? { model: picked.model, modelId: picked.model, source: 'agent' }
+      : { model: picked.model, modelId: null, source: 'pending' };
+  }
+  // A prompt newer than the newest reply is a turn still being answered.
+  if (prompt && (!reply || prompt.at > reply.at) && prompt.model !== reply?.model) {
+    return { model: prompt.model, modelId: null, source: 'pending' };
+  }
+  if (!reply) return null;
+  return { model: reply.model, modelId: reply.model, source: 'agent' };
+}
+
 // ── live sessions: writers, replay, SSE upstream ─────────────────────────────
 
 // sessionId(ocs_…) -> entry { writers:Set, replayBuffer:[], normalize, turnOpen,
@@ -405,6 +483,7 @@ function scheduleReconnect(agentName, state) {
     state.reconnectTimer = null;
     ensureUpstream(agentName);
   }, delay);
+  state.reconnectTimer.unref?.(); // never the only thing keeping a process alive
 }
 
 // ── event translation ────────────────────────────────────────────────────────
@@ -704,6 +783,8 @@ export async function driveOcSession({ ws, sessionId, command, normalize, model,
     // '<providerID>/<modelID>' — exactly what prompt_async's model object wants.
     // Only sent when the user picked something; otherwise the agent's own
     // session default applies (the schema was verified against opencode 1.18).
+    // A pick held from POST active-model applies when the send carries none.
+    if (!(typeof model === 'string' && model.includes('/'))) model = pickedOcModels.get(sessionId)?.model;
     if (typeof model === 'string' && model.includes('/')) {
       const slash = model.indexOf('/');
       body.model = { providerID: model.slice(0, slash), modelID: model.slice(slash + 1) };
@@ -714,6 +795,7 @@ export async function driveOcSession({ ws, sessionId, command, normalize, model,
       body.variant = effort;
     }
     await ocRequest(reg, 'POST', `/session/${encodeURIComponent(parsed.ses)}/prompt_async`, body);
+    pickedOcModels.delete(sessionId); // applied (or superseded by this send's own pick)
     const entry = sessionEntry(sessionId, { create: true });
     entry.turnOpen = true;
   } catch (err) {

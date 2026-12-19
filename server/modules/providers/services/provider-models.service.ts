@@ -15,6 +15,8 @@ import {
   getRemoteActiveModel,
   setRemoteSessionModel,
 } from '@/remote-control/rc-client.js';
+import { getOcActiveModel, setOcSessionModel } from '@/remote-control/oc-client.js';
+import { getCxActiveModel, setCxSessionModel } from '@/remote-control/cx-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
 /** Session-row access the service needs, narrowed so tests can stub it. */
@@ -49,16 +51,42 @@ type ProviderModelsRemoteAgents = {
   >;
 };
 
+/**
+ * Live OpenCode (ocs_) / Codex (cxs_) agents driven through their own servers
+ * (oc-client / cx-client). Neither harness can switch a model out-of-band, so
+ * `holdModel` keeps a pick for the agent's next turn.
+ */
+type ProviderModelsLiveAgents = {
+  getActiveModel(sessionId: string): Promise<
+    { model: string; modelId: string | null; source: 'agent' | 'pending' } | null
+  >;
+  holdModel(sessionId: string, model: string): boolean;
+};
+
 type ProviderModelsServiceDependencies = {
   resolveProvider?: (provider: LLMProvider) => Pick<IProvider, 'models'>;
   catalog?: ProviderModelsCatalogStore;
   sessions?: ProviderModelsSessionStore;
   remote?: ProviderModelsRemoteAgents;
+  live?: ProviderModelsLiveAgents;
 };
 
 /** Remote-control agent session ids, as the relay and the sessions service spell them. */
 const isRemoteAgentSessionId = (sessionId: string): boolean =>
   sessionId.startsWith('cse_') || sessionId.startsWith('session_');
+
+/** Live agents attached through their own harness server (OpenCode, Codex). */
+const isLiveEngineSessionId = (sessionId: string): boolean =>
+  sessionId.startsWith('ocs_') || sessionId.startsWith('cxs_');
+
+const defaultLiveAgents: ProviderModelsLiveAgents = {
+  getActiveModel: (sessionId) => (sessionId.startsWith('ocs_')
+    ? getOcActiveModel(sessionId)
+    : getCxActiveModel(sessionId)),
+  holdModel: (sessionId, model) => (sessionId.startsWith('ocs_')
+    ? setOcSessionModel(sessionId, model)
+    : setCxSessionModel(sessionId, model)),
+};
 
 const defaultRemoteAgents: ProviderModelsRemoteAgents = {
   isAllowed: isAgentCaptureAllowed,
@@ -115,6 +143,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
   const catalog = dependencies.catalog ?? providerModelsDb;
   const sessions = dependencies.sessions ?? sessionsDb;
   const remote = dependencies.remote ?? defaultRemoteAgents;
+  const live = dependencies.live ?? defaultLiveAgents;
 
   const getProviderModels = async (provider: LLMProvider): Promise<ProviderModelsDefinition> => {
     const predefined = await resolveProvider(provider).models.getSupportedModels();
@@ -293,8 +322,9 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
 
   /**
    * Switches a remote-control agent's model now (POST active-model on a cse_ /
-   * session_ id). Unlike a local session there is no row to record into: the
-   * agent persists the choice itself. Throws a readable AppError when the
+   * session_ id), or holds the pick for a live OpenCode / Codex agent's next
+   * turn (ocs_ / cxs_). Unlike a local session there is no row to record into:
+   * the agent persists the choice itself. Throws a readable AppError when the
    * agent is hidden from this user, offline, or rejects the switch.
    */
   const applyRemoteSessionModel = async (
@@ -307,6 +337,14 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
         code: 'AGENT_NOT_ALLOWED',
         statusCode: 403,
       });
+    }
+    if (isLiveEngineSessionId(sessionId)) {
+      // No out-of-band switch in either harness: the pick rides on the
+      // agent's next turn. `applied: false` — nothing reached the agent yet.
+      live.holdModel(sessionId, model);
+      // 'default' drops a held pick: answer with what the agent runs instead.
+      if (model === 'default') return { ...(await resolveSessionModel(provider, { sessionId })), applied: false };
+      return { provider, sessionId, model, modelId: null, effort: null, source: 'pending', applied: false };
     }
     const result = await remote.setModel(sessionId, model);
     if (!result.ok) {
@@ -385,6 +423,18 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
         effort: null,
         source: 'default',
       };
+    }
+
+    if (normalizedSessionId && isLiveEngineSessionId(normalizedSessionId)) {
+      // Same rule as relay agents, stricter fallback: what the agent's own
+      // messages/thread say, else model null + source 'unknown' — never the
+      // catalog default (the agent's real model is unrelated to it).
+      const reported = await remote.isAllowed(normalizedSessionId)
+        ? await live.getActiveModel(normalizedSessionId).catch(() => null)
+        : null;
+      return reported
+        ? { provider, sessionId: normalizedSessionId, effort: null, ...reported }
+        : { provider, sessionId: normalizedSessionId, model: null, modelId: null, effort: null, source: 'unknown' };
     }
 
     if (normalizedSessionId) {
@@ -471,7 +521,8 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     setSessionModel,
     applyRemoteSessionModel,
     isRemoteAgentSession: (provider: LLMProvider, sessionId: string) =>
-      provider === 'claude' && isRemoteAgentSessionId(sessionId.trim()),
+      (provider === 'claude' && isRemoteAgentSessionId(sessionId.trim()))
+      || isLiveEngineSessionId(sessionId.trim()),
     setSessionEffort,
     resolveSessionModel,
     resolveResumeModel,

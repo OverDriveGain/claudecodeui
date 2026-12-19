@@ -162,11 +162,15 @@ export type ProviderCurrentActiveModel = {
  * Remote-control agents (cse_/session_ ids) report `agent` when the value is
  * what the agent itself last reported in its relay events, and `pending` when a
  * model switch was applied but the agent has not reported a newer model yet.
+ * Live OpenCode / Codex agents (ocs_/cxs_ ids) use the same two values — read
+ * from the agent's own messages/thread, `pending` for a pick held for its next
+ * turn — and `unknown` (model null) when nothing is known: a live agent never
+ * falls back to the catalog default.
  *
  * Routes surface this so the frontend can tell a real selection apart from a
  * placeholder without re-deriving the precedence chain.
  */
-export type ProviderSessionModelSource = 'session' | 'provider' | 'default' | 'agent' | 'pending';
+export type ProviderSessionModelSource = 'session' | 'provider' | 'default' | 'agent' | 'pending' | 'unknown';
 
 /**
  * The model one session runs with, its persisted reasoning effort when one has
@@ -179,7 +183,9 @@ export type ProviderSessionModelSource = 'session' | 'provider' | 'default' | 'a
 export type ProviderSessionModel = {
   provider: LLMProvider;
   sessionId: string | null;
-  model: string;
+  /** Null only for a live OpenCode / Codex agent whose model is unknown
+   *  (source 'unknown') — never substituted with the catalog default. */
+  model: string | null;
   /** NULL means this session has not recorded an effort choice yet. */
   effort: string | null;
   source: ProviderSessionModelSource;
