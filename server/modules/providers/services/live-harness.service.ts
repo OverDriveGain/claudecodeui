@@ -11,15 +11,22 @@ import {
   parseKmId,
   setKmSessionModel,
 } from '@/remote-control/km-client.js';
+import {
+  getVbActiveModel,
+  isVbConfigured,
+  listVbModels,
+  parseVbId,
+  setVbSessionModel,
+} from '@/remote-control/vb-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
 /**
  * What one live-only harness engine offers this service. Each engine attaches
- * to its agents' own servers (km-client for Kimi), so models come from a
+ * to its agents' own servers (km-client for Kimi, vb-client for Vibe), so models come from a
  * registered agent and the active model from the agent's session itself.
  */
 type LiveHarnessEngine = {
-  /** Session-id prefix the engine routes (`kms_`). */
+  /** Session-id prefix the engine routes (`kms_`, `vbs_`). */
   prefix: string;
   /** Agent name inside one of the engine's session ids, or null if malformed. */
   agentOf(sessionId: string): string | null;
@@ -81,6 +88,17 @@ const defaultEngines: Partial<Record<LiveHarnessProvider, LiveHarnessEngine>> = 
     listModels: listKmModels,
     getActiveModel: getKmActiveModel,
     setModel: setKmSessionModel,
+    appliesNow: true,
+  },
+  vibe: {
+    prefix: 'vbs_',
+    agentOf: (sessionId) => parseVbId(sessionId)?.agent ?? null,
+    isConfigured: isVbConfigured,
+    listModels: listVbModels,
+    getActiveModel: getVbActiveModel,
+    setModel: setVbSessionModel,
+    // `config/model/write` (session only) on the agent's attached session; a
+    // session it isn't attached to gets the pick right before its next turn.
     appliesNow: true,
   },
 };

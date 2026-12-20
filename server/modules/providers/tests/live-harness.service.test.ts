@@ -64,3 +64,31 @@ test('active model: agent report, else unknown; picks are applied and gated', as
   await assert.rejects(service.applySessionModel('kimi', 'kms_agent_u1', 'x'), { code: 'AGENT_NOT_ALLOWED' });
   await assert.rejects(service.resolveSessionModel('kimi', 'cxs_agent_u1'), { code: 'INVALID_SESSION_ID' });
 });
+
+test('vibe: its own engine and prefix, served next to kimi', async () => {
+  const kimi = stubEngine().engine;
+  const { engine: vibe, picks } = stubEngine({
+    prefix: 'vbs_',
+    agentOf: (id: string) => (id.startsWith('vbs_') ? 'agent' : null),
+    listModels: async () => [{ value: 'mistral-large-4-0', label: 'Mistral Large 4', efforts: [], defaultEffort: null }],
+    getActiveModel: async () => ({ model: 'mistral-large-4-0', modelId: 'mistral-large-4-0', source: 'agent' as const }),
+  });
+  const service = createLiveHarnessService({ engines: { kimi, vibe }, isAllowed: async () => true });
+  assert.equal(service.parseHarness('VIBE'), 'vibe');
+  assert.deepEqual(service.listCapabilities().map((c) => c.provider), ['kimi', 'vibe']);
+  assert.deepEqual(await service.getModels('vibe'), {
+    OPTIONS: [{ value: 'mistral-large-4-0', label: 'Mistral Large 4' }],
+    DEFAULT: 'mistral-large-4-0',
+  });
+  const uuid = '2d1fef62-0b1e-4c55-9a3e-6f2f0c1a9b10';
+  assert.equal((await service.resolveSessionModel('vibe', `vbs_agent_${uuid}`)).model, 'mistral-large-4-0');
+  assert.equal((await service.applySessionModel('vibe', `vbs_agent_${uuid}`, 'devstral-2')).applied, true);
+  assert.deepEqual(picks, [[`vbs_agent_${uuid}`, 'devstral-2']]);
+  await assert.rejects(service.resolveSessionModel('vibe', `kms_agent_${uuid}`), { code: 'INVALID_SESSION_ID' });
+});
+
+test('the default service routes vibe through vb-client', async () => {
+  const { liveHarnessService } = await import('@/modules/providers/services/live-harness.service.js');
+  assert.equal(liveHarnessService.parseHarness('vibe'), 'vibe');
+  assert.equal(liveHarnessService.getCapabilities('vibe').provider, 'vibe');
+});

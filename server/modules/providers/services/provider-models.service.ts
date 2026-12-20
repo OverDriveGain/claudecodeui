@@ -18,6 +18,7 @@ import {
 import { getOcActiveModel, setOcSessionModel } from '@/remote-control/oc-client.js';
 import { getCxActiveModel, setCxSessionModel } from '@/remote-control/cx-client.js';
 import { getKmActiveModel, setKmSessionModel } from '@/remote-control/km-client.js';
+import { getVbActiveModel, setVbSessionModel } from '@/remote-control/vb-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
 /** Session-row access the service needs, narrowed so tests can stub it. */
@@ -53,10 +54,12 @@ type ProviderModelsRemoteAgents = {
 };
 
 /**
- * Live OpenCode (ocs_) / Codex (cxs_) / Kimi (kms_) agents driven through their
- * own servers (oc-client / cx-client / km-client). OpenCode and Codex can't
- * switch a model out-of-band, so `holdModel` keeps a pick for the agent's next
- * turn; Kimi applies it to the session at once and reports it when done.
+ * Live OpenCode (ocs_) / Codex (cxs_) / Kimi (kms_) / Vibe (vbs_) agents driven
+ * through their own servers (oc-client / cx-client / km-client / vb-client).
+ * OpenCode and Codex can't switch a model out-of-band, so `holdModel` keeps a
+ * pick for the agent's next turn; Kimi and Vibe apply it to the session at once
+ * (Vibe: right before the next turn when the session isn't the agent's attached
+ * one) and report it when done.
  */
 type ProviderModelsLiveAgents = {
   getActiveModel(sessionId: string): Promise<
@@ -77,12 +80,14 @@ type ProviderModelsServiceDependencies = {
 const isRemoteAgentSessionId = (sessionId: string): boolean =>
   sessionId.startsWith('cse_') || sessionId.startsWith('session_');
 
-/** Live agents attached through their own harness server (OpenCode, Codex, Kimi). */
+/** Live agents attached through their own harness server (OpenCode, Codex, Kimi, Vibe). */
 const LIVE_ENGINES: Record<string, ProviderModelsLiveAgents> = {
   ocs_: { getActiveModel: getOcActiveModel, holdModel: setOcSessionModel },
   cxs_: { getActiveModel: getCxActiveModel, holdModel: setCxSessionModel },
   // Kimi switches live (session profile), so its "hold" is applied at once.
   kms_: { getActiveModel: getKmActiveModel, holdModel: setKmSessionModel },
+  // Vibe writes the pick to the session (`config/model/write`, session only).
+  vbs_: { getActiveModel: getVbActiveModel, holdModel: setVbSessionModel },
 };
 
 const liveEngineFor = (sessionId: string): ProviderModelsLiveAgents | null =>
@@ -347,12 +352,12 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     }
     if (isLiveEngineSessionId(sessionId)) {
       // OpenCode/Codex: no out-of-band switch, the pick rides on the agent's
-      // next turn (`applied: false` — nothing reached the agent yet). Kimi:
-      // the session's setting is changed now (`applied: true`).
+      // next turn (`applied: false` — nothing reached the agent yet). Kimi /
+      // Vibe: the session's setting is changed now (`applied: true`).
       live.holdModel(sessionId, model);
       // 'default' drops a held pick: answer with what the agent runs instead.
       if (model === 'default') return { ...(await resolveSessionModel(provider, { sessionId })), applied: false };
-      const applied = sessionId.startsWith('kms_');
+      const applied = sessionId.startsWith('kms_') || sessionId.startsWith('vbs_');
       return { provider, sessionId, model, modelId: null, effort: null, source: 'pending', applied };
     }
     const result = await remote.setModel(sessionId, model);

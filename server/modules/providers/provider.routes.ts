@@ -840,13 +840,17 @@ router.get(
             sessions.push({ sessionId: agent.id, provider: 'opencode' });
             continue;
           }
-          // Codex / Kimi agents likewise — no relay event cache.
+          // Codex / Kimi / Vibe agents likewise — no relay event cache.
           if (agent.id.startsWith('cxs_')) {
             sessions.push({ sessionId: agent.id, provider: 'codex' });
             continue;
           }
           if (agent.id.startsWith('kms_')) {
             sessions.push({ sessionId: agent.id, provider: 'kimi' });
+            continue;
+          }
+          if (agent.id.startsWith('vbs_')) {
+            sessions.push({ sessionId: agent.id, provider: 'vibe' });
             continue;
           }
           // True turn start from the warm event cache (no relay round-trip) so

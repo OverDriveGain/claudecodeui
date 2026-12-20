@@ -96,6 +96,16 @@ import {
     abortKmSession,
     resolveKmPermission as resolveKmPerm,
 } from './km-channel.js';
+// MYMU: live Mistral Vibe agents — fifth engine on the same mux (a broker-owned
+// `vibe-app-server` speaking JSON-RPC over NDJSON TCP). Session ids: `vbs_…`.
+import {
+    queryVbChannel,
+    subscribeVbChannel,
+    isVbSession,
+    isVbSessionId,
+    abortVbSession,
+    resolveVbPermission as resolveVbPerm,
+} from './vb-channel.js';
 
 const __dirname = getModuleDirectory(import.meta.url);
 // The server source runs from /server, while the compiled output runs from /dist-server/server.
@@ -148,23 +158,26 @@ setRelayDependencies({
         if (isOcSessionId(target)) return queryOcChannel(command, options, writer);
         if (isCxSessionId(target)) return queryCxChannel(command, options, writer);
         if (isKmSessionId(target)) return queryKmChannel(command, options, writer);
+        if (isVbSessionId(target)) return queryVbChannel(command, options, writer);
         return queryRemoteChannel(command, options, writer);
     },
     subscribeRemoteChannel: (sessionId, writer) => {
         if (isOcSessionId(sessionId)) return subscribeOcChannel(sessionId, writer);
         if (isCxSessionId(sessionId)) return subscribeCxChannel(sessionId, writer);
         if (isKmSessionId(sessionId)) return subscribeKmChannel(sessionId, writer);
+        if (isVbSessionId(sessionId)) return subscribeVbChannel(sessionId, writer);
         return subscribeRemoteChannel(sessionId, writer);
     },
-    isRemoteSession: (sessionId) => isOcSession(sessionId) || isCxSession(sessionId) || isKmSession(sessionId) || isRemoteSession(sessionId),
+    isRemoteSession: (sessionId) => isOcSession(sessionId) || isCxSession(sessionId) || isKmSession(sessionId) || isVbSession(sessionId) || isRemoteSession(sessionId),
     abortRemoteSession: (sessionId) => {
         if (isOcSessionId(sessionId)) return abortOcSession(sessionId);
         if (isCxSessionId(sessionId)) return abortCxSession(sessionId);
         if (isKmSessionId(sessionId)) return abortKmSession(sessionId);
+        if (isVbSessionId(sessionId)) return abortVbSession(sessionId);
         return abortRemoteSession(sessionId);
     },
     resolveRemotePermission: (requestId, decision) =>
-        resolveOcPermission(requestId, decision) || resolveCxPerm(requestId, decision) || resolveKmPerm(requestId, decision) || resolveRemotePermission(requestId, decision),
+        resolveOcPermission(requestId, decision) || resolveCxPerm(requestId, decision) || resolveKmPerm(requestId, decision) || resolveVbPerm(requestId, decision) || resolveRemotePermission(requestId, decision),
 });
 
 const wss = createWebSocketServer(server, {

@@ -28,6 +28,7 @@ import { resolveLocalSession } from './local-sessions.js';
 import { isOcSessionId, parseOcId, listRegistrations } from '../remote-control/oc-client.js';
 import { isCxSessionId, parseCxId, listCxRegistrations } from '../remote-control/cx-client.js';
 import { isKmSessionId, parseKmId, listKmRegistrations } from '../remote-control/km-client.js';
+import { isVbSessionId, parseVbId, listVbRegistrations } from '../remote-control/vb-client.js';
 import { writeFileAsUser } from './user-fs.js';
 
 /**
@@ -159,13 +160,15 @@ export async function landAttachments(
     // OpenCode agent on this host: ownership comes from the registration file.
     // Same landing model as claude — foreign linux user gets the file in ITS
     // home written as that user; same-user agents use this user's uploads dir.
-    if (isOcSessionId(sessionId) || isCxSessionId(sessionId) || isKmSessionId(sessionId)) {
+    if (isOcSessionId(sessionId) || isCxSessionId(sessionId) || isKmSessionId(sessionId) || isVbSessionId(sessionId)) {
       type Reg = { name: string; user?: string | null };
       const [parsed, regs] = isOcSessionId(sessionId)
         ? [parseOcId(sessionId), listRegistrations() as Reg[]]
         : isCxSessionId(sessionId)
           ? [parseCxId(sessionId), listCxRegistrations() as Reg[]]
-          : [parseKmId(sessionId), listKmRegistrations() as Reg[]];
+          : isKmSessionId(sessionId)
+            ? [parseKmId(sessionId), listKmRegistrations() as Reg[]]
+            : [parseVbId(sessionId), listVbRegistrations() as Reg[]];
       const reg = parsed ? regs.find((r) => r.name === parsed.agent) : null;
       if (!reg) return null;
       const currentUser = os.userInfo().username;

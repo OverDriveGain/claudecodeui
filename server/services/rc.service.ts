@@ -41,6 +41,14 @@ import {
   getKmSessionCwd,
   getKmAccountErrors,
 } from '@/remote-control/km-client.js';
+// Live Mistral Vibe agents (broker-owned `vibe-app-server`) — fifth harness.
+import {
+  listVbAgents,
+  isVbSessionId,
+  parseVbId,
+  getVbSessionCwd,
+  getVbAccountErrors,
+} from '@/remote-control/vb-client.js';
 import { currentAgentAllow, currentAgentDeny } from '@/services/user-context.js';
 import { resolveLocalSessionCwd } from '@/services/local-sessions.js';
 
@@ -198,6 +206,9 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
   try {
     ocValue = ocValue.concat(mapLocal(await listKmAgents()));
   } catch { /* registry unreadable → skip harness */ }
+  try {
+    ocValue = ocValue.concat(mapLocal(await listVbAgents()));
+  } catch { /* registry unreadable → skip harness */ }
   if (!remoteControlEnabled()) {
     agentCache = { at: now, value: ocValue, sessions: ocValue };
     return filterByUser(ocValue);
@@ -286,6 +297,10 @@ export async function isAgentCaptureAllowed(sessionId: string): Promise<boolean>
     const parsed = parseKmId(sessionId);
     return Boolean(parsed && agents.some((a) => a.title === parsed.agent));
   }
+  if (isVbSessionId(sessionId)) {
+    const parsed = parseVbId(sessionId);
+    return Boolean(parsed && agents.some((a) => a.title === parsed.agent));
+  }
   // Not the current leaf — allow any OTHER session of a visible agent too (same
   // capture + per-user title filters). An agent restart rotates the leaf id; views
   // still open on the previous session must keep browsing/driving it.
@@ -348,6 +363,13 @@ export async function getRemoteAgentCwd(sessionId: string): Promise<string | nul
       return null;
     }
   }
+  if (isVbSessionId(sessionId)) {
+    try {
+      return (await getVbSessionCwd(sessionId)) || null;
+    } catch {
+      return null;
+    }
+  }
   // Prefer claude's own per-host session registry (~/.claude/sessions/*.json): it
   // holds the real cwd for a bridge session, which the relay reports as empty. This
   // resolves any agent running on THIS host with no relay round-trip. Cross-host
@@ -387,5 +409,8 @@ export function listAccountErrors(): AccountError[] {
   try {
     errors = errors.concat((getKmAccountErrors() as AccountError[]) ?? []);
   } catch { /* km registry probe errors unavailable */ }
+  try {
+    errors = errors.concat((getVbAccountErrors() as AccountError[]) ?? []);
+  } catch { /* vb registry probe errors unavailable */ }
   return errors;
 }
