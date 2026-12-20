@@ -123,14 +123,18 @@ function sendOne(production: boolean, jwt: string, deviceToken: string, topic: s
     }
     client.on('error', (err) => done({ status: 0, reason: err instanceof Error ? err.message : String(err) }));
 
+    const needsInput = alert.kind === 'needs_input';
     const payload = {
       aps: {
         alert: { title: alert.title, body: alert.body },
         sound: 'default',
         ...(alert.sessionId ? { 'thread-id': alert.sessionId } : {}),
+        // An agent blocked on the user breaks through Focus (app holds the entitlement).
+        ...(needsInput ? { 'interruption-level': 'time-sensitive' } : {}),
       },
       sessionId: alert.sessionId ?? null,
       projectId: alert.projectId ?? null,
+      ...(needsInput ? { kind: 'needs_input' } : {}),
     };
 
     const headers: Record<string, string | number> = {

@@ -51,6 +51,7 @@ async function postOne(endpointUrl: string, alert: MobilePushAlert): Promise<Sen
     sessionId: alert.sessionId ?? null,
     projectId: alert.projectId ?? null,
     collapseId: alert.collapseId ?? null,
+    ...(alert.kind === 'needs_input' ? { kind: 'needs_input' } : {}),
   });
   try {
     const response = await fetch(endpointUrl, {

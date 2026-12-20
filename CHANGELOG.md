@@ -2,6 +2,19 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.40] — MyMu (2026-12-20)
+
+### Features
+
+* **Live Kimi Code agents (`kms_…`)** — new engine `server/remote-control/km-client.js` (+ `server/km-channel.js`) attaches to each agent's own `kimi web` server over KAP (REST `/api/v1/*` + `/api/v1/ws`, bearer token). Registration: `~/.cloudcli/kimi-agents/<name>.json` (0600) `{name, port, host, cwd, user, token | tokenFile, startedAt}`. Roster (leaf = newest session in the agent's cwd; running/awaiting), history (cached for offline), streaming, turn-complete push, approvals and questions (AskUserQuestion), abort, `/new` `/clear` `/compact` `/abort` `/help`. Model picks apply to the session at once (`applied: true`); model ids are Kimi's aliases (e.g. `kimi-code/k3`). A session held by the plain `kimi` TUI answers with a plain reason, never a takeover.
+* **Live Mistral Vibe agents (`vbs_…`)** — `server/remote-control/vb-client.js` (+ `server/vb-channel.js`) through a new per-agent broker `scripts/vibe-agent-broker.mjs` (built-ins only) that owns `vibe-app-server`'s stdio, outlives MyMu restarts and serves one authenticated NDJSON JSON-RPC client. Registration: `~/.cloudcli/vibe-agents/<name>.json` (0600). Same feature set as Kimi; a keyless agent says so.
+* **Provider routes for the live-only harnesses** — `/api/providers/{kimi,vibe}/models`, `/auth/status`, `/capabilities` and `/sessions/:id/active-model` (GET/POST) are served by a new live-harness service (no local Kimi/Vibe sessions yet; other provider routes still answer `UNSUPPORTED_PROVIDER`). `/api/providers/capabilities` lists both, with `permissionModes: ['default']` (a live agent's permission posture is its launch config).
+* **"An agent is waiting on you" push (`needs_input`)** — every live agent (Claude relay, OpenCode, Codex, Kimi, Vibe) now pushes when it opens an approval or a question, to every MyMu user who opened or drove that session on this server (presence-suppressed for whoever is watching). Payload `kind: "needs_input"` top-level in APNs and in the UnifiedPush body, `aps.interruption-level: "time-sensitive"`, no collapse id (a later reply doesn't replace it). Body: the question, `Run: <command>`, `<Tool>: <file>`, or the tool. Local Claude approvals carry the same marker and body.
+
+### Bug Fixes
+
+* **Allow from an older app no longer runs a Claude agent's tool with empty input** — an Allow without `updatedInput` used to be answered with `{}`; it now answers with the input the agent asked with.
+
 ## [1.37.39] — MyMu (2026-12-19)
 
 ### Bug Fixes

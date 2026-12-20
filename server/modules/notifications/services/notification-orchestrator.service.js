@@ -18,6 +18,9 @@ const PROVIDER_LABELS = {
   claude: 'Claude',
   cursor: 'Cursor',
   codex: 'Codex',
+  opencode: 'OpenCode',
+  kimi: 'Kimi',
+  vibe: 'Vibe',
   system: 'System'
 };
 
@@ -162,6 +165,7 @@ function resolveSessionName(event) {
 function buildNotificationPayload(event) {
   const normalizedEvent = normalizeNotificationSession(event);
   const CODE_MAP = {
+    'input.required': 'Action Required: The agent has a question for you',
     'permission.required': normalizedEvent.meta?.toolName
       ? `Action Required: Tool "${normalizedEvent.meta.toolName}" needs approval`
       : 'Action Required: A tool needs your approval',
@@ -218,13 +222,42 @@ function sendWebPushPayload(userId, payload) {
   });
 }
 
+// Codes that mean "the agent is blocked on the user": an approval or a question.
+const NEEDS_INPUT_CODES = new Set(['permission.required', 'input.required']);
+
+const firstString = (...values) => values.find((v) => typeof v === 'string' && v.trim())?.trim() || '';
+
+/**
+ * The line a "needs you" push shows: the question itself, `Run: <command>` for a
+ * shell approval, `<Tool>: <file>` for a file tool, else the tool name.
+ */
+function describeNeedsInput(toolName, input) {
+  const tool = typeof toolName === 'string' && toolName ? toolName : 'a tool';
+  const args = input && typeof input === 'object' ? input : {};
+  if (tool === 'AskUserQuestion') {
+    const questions = Array.isArray(args.questions) ? args.questions : [];
+    const question = firstString(questions[0]?.question, args.question);
+    return question || 'The agent has a question for you';
+  }
+  const command = firstString(args.command, args.cmd);
+  if (command) return `Run: ${command}`;
+  const file = firstString(args.file_path, args.filePath, args.path, args.notebook_path);
+  if (file) return `${tool}: ${file}`;
+  const action = firstString(args.action, typeof args.display === 'string' ? args.display : '');
+  if (action) return `${tool}: ${action}`;
+  return `Approve ${tool}`;
+}
+
 function buildApnsAlert(event) {
   const providerLabel = PROVIDER_LABELS[event.provider] || 'Assistant';
   const title = resolveSessionName(event)
     || normalizeSessionName(event.meta?.sessionName)
     || providerLabel;
 
-  const preview = typeof event.meta?.replyPreview === 'string' ? event.meta.replyPreview.trim() : '';
+  const needsInput = event.kind === 'action_required' && NEEDS_INPUT_CODES.has(event.code);
+  const preview = needsInput
+    ? describeNeedsInput(event.meta?.toolName, event.meta?.toolInput)
+    : (typeof event.meta?.replyPreview === 'string' ? event.meta.replyPreview.trim() : '');
   let body = preview;
   if (!body) {
     // No captured reply text (e.g. a local run.stopped) — fall back to the same
@@ -244,7 +277,10 @@ function buildApnsAlert(event) {
     body,
     sessionId: event.sessionId || null,
     projectId,
-    collapseId: event.sessionId || null
+    // A waiting agent's alert must survive the session's next push (turn
+    // complete), so it never shares the session's collapse id.
+    collapseId: needsInput ? null : (event.sessionId || null),
+    ...(needsInput ? { kind: 'needs_input' } : {})
   };
 }
 
@@ -421,6 +457,8 @@ function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, ses
  * is the mobile push feature, and existing web-push/desktop subscribers must not
  * start receiving turn-completion popups they never got before. It rides the
  * existing `stop` event preference and the standard dedupe window.
+ * @param {{ userId: number, provider: string, sessionId?: string | null, projectId?: string | null,
+ *   sessionName?: string | null, replyPreview?: string | null }} args
  */
 function notifyTurnCompleted({ userId, provider, sessionId = null, projectId = null, sessionName = null, replyPreview = null }) {
   console.log('[push] notifyTurnCompleted invoked', {
@@ -440,6 +478,32 @@ function notifyTurnCompleted({ userId, provider, sessionId = null, projectId = n
       severity: 'info',
       channels: [APNS_CHANNEL, UNIFIEDPUSH_CHANNEL],
       dedupeKey: `${provider}:turn:complete:${sessionId || 'none'}`
+    })
+  });
+}
+
+/**
+ * Reports a live agent blocked on the user — an open approval or question — to
+ * the mobile push channels (APNs + UnifiedPush) as a `needs_input` alert. One
+ * push per request (dedupe key carries the request id); the usual presence
+ * suppression skips a user already watching the session.
+ * @param {{ userId: number, provider: string, sessionId?: string | null, projectId?: string | null,
+ *   sessionName?: string | null, toolName?: string | null, toolInput?: unknown, requestId?: string | null }} args
+ */
+function notifyNeedsInput({ userId, provider, sessionId = null, projectId = null, sessionName = null, toolName = null, toolInput = null, requestId = null }) {
+  console.log('[push] notifyNeedsInput invoked', { userId, provider, sessionId, toolName });
+  notifyUserIfEnabled({
+    userId,
+    event: createNotificationEvent({
+      provider,
+      sessionId,
+      kind: 'action_required',
+      code: toolName === 'AskUserQuestion' ? 'input.required' : 'permission.required',
+      meta: { toolName, toolInput, sessionName, projectId },
+      severity: 'warning',
+      requiresUserAction: true,
+      channels: [APNS_CHANNEL, UNIFIEDPUSH_CHANNEL],
+      dedupeKey: `${provider}:needs-input:${sessionId || 'none'}:${requestId || toolName || 'none'}`
     })
   });
 }
@@ -467,6 +531,7 @@ export {
   notifyUserIfEnabled,
   notifyRunStopped,
   notifyRunFailed,
+  notifyNeedsInput,
   notifyBackgroundWorkCompleted,
   notifyTurnCompleted
 };

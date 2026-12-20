@@ -18,7 +18,8 @@ import { landAttachments, fileReferralText } from './services/incoming-files.js'
 import { sessionsService } from './modules/providers/services/sessions.service.js';
 import { remoteSessionTypedInputService } from './modules/providers/index.js';
 import { createNormalizedMessage } from './shared/utils.js';
-import { notifyTurnCompleted } from './modules/notifications/index.js';
+import { notifyTurnCompleted, notifyNeedsInput } from './modules/notifications/index.js';
+import { setNeedsInputNotifier } from './remote-control/needs-input-notify.js';
 
 /**
  * Build the entry-level turn-completion callback (mobile push). The rc engine
@@ -78,6 +79,36 @@ export async function resolveAgentTitle(sessionId) {
     return null;
   }
 }
+
+/** The agent name inside a live engine id (`ocs_/cxs_/kms_/vbs_<agent>_<id>`), else null. */
+const liveAgentNameOf = (sessionId) => {
+  const m = /^(?:ocs|cxs|kms|vbs)_(.+)_[^_]+$/.exec(sessionId || '');
+  return m ? m[1] : null;
+};
+
+// "An agent is waiting on you" push for every live engine (relay, OpenCode,
+// Codex, Kimi, Vibe): the engines observe their open approvals/questions
+// (remote-control/needs-input-notify.js) and this delivers one needs_input push
+// per user who opened or drove the session. Title = the agent's name.
+setNeedsInputNotifier(async ({ userIds, sessionId, provider, toolName, toolInput, requestId }) => {
+  const agentTitle = liveAgentNameOf(sessionId) || (await resolveAgentTitle(sessionId));
+  for (const userId of userIds) {
+    try {
+      notifyNeedsInput({
+        userId,
+        provider,
+        sessionId,
+        projectId: sessionId ? `remote:${sessionId}` : null,
+        sessionName: agentTitle || null,
+        toolName,
+        toolInput,
+        requestId,
+      });
+    } catch (err) {
+      console.warn('[push] notifyNeedsInput threw:', err && err.message ? err.message : err);
+    }
+  }
+});
 
 // The engine is provider-agnostic; this adapter supplies the claude normalizer so a
 // streamed bridge frame renders through the exact same path the local SDK uses.

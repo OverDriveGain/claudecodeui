@@ -46,6 +46,7 @@ import crypto from 'crypto';
 import { WebSocket } from 'ws';
 import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
+import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 
 const KM_PREFIX = 'kms_';
@@ -586,6 +587,7 @@ function pushReplayFrame(entry, frame) {
 
 function emitFrame(entry, frame) {
   noteTurnNotifyFrame(entry, frame);
+  noteNeedsInputFrame(entry, frame);
   pushReplayFrame(entry, frame);
   fanOut(entry, frame);
 }
@@ -821,6 +823,7 @@ export async function attachKmSession(sessionId, ws) {
       if (w.ws && ws.ws && w.ws === ws.ws) entry.writers.delete(w);
     }
     entry.writers.add(ws);
+    rememberWatcher(entry, ws);
   }
   connState(parsed.agent).sessions.add(sessionId);
   if (parsed.session !== 'none') {

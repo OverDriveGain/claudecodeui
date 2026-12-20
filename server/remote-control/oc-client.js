@@ -28,6 +28,7 @@ import http from 'http';
 import crypto from 'crypto';
 import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
+import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 
 const OC_PREFIX = 'ocs_';
@@ -408,6 +409,7 @@ function emitFrame(entry, frame) {
   // Turn-completion push observer: sees the session stream even with zero
   // live writers (backgrounded app) — exactly when the push is wanted.
   noteTurnNotifyFrame(entry, frame);
+  noteNeedsInputFrame(entry, frame);
   pushReplayFrame(entry, frame);
   fanOut(entry, frame);
 }
@@ -615,6 +617,7 @@ export async function attachOcSession(sessionId, ws, normalize) {
       if (w.ws && ws.ws && w.ws === ws.ws) entry.writers.delete(w);
     }
     entry.writers.add(ws);
+    rememberWatcher(entry, ws);
   }
   const state = ocUpstreams.get(parsed.agent);
   if (state) state.sessions.add(sessionId); else ocUpstreams.set(parsed.agent, { req: null, alive: false, retries: 0, sessions: new Set([sessionId]) });

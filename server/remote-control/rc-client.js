@@ -38,6 +38,7 @@ import crypto from 'crypto';
 import WebSocket from 'ws';
 
 import { createNormalizedMessage } from '@/shared/utils.js';
+import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 
 const BASE = process.env.RC_BASE_URL || 'https://api.anthropic.com';
 const WS_BASE = BASE.replace(/^http/, 'ws');
@@ -165,12 +166,14 @@ function fanOut(entry, frame) {
   // when there are zero live writers (backgrounded app), which is exactly when we
   // want the push to fire.
   noteFrameForNotify(entry, frame);
+  noteNeedsInputFrame(entry, frame);
   for (const w of liveWriters(entry)) {
     try { w.send(frame); } catch { /* writer race — pruned on the next emit */ }
   }
 }
 
-// requestId -> { sessionId } so a permission answer routes to the right upstream WS.
+// requestId -> { sessionId, input } so a permission answer routes to the right upstream WS
+// (input = the tool input the agent asked with, the fallback for an Allow without one).
 const pendingRemotePermissions = new Map();
 // rawRequestId -> timestamp of when we answered it. After answering, the agent takes
 // a moment to record the tool_result; until then the question still looks "open" in
@@ -1090,6 +1093,7 @@ export async function attachSession(sessionId, ws, normalize) {
       if (w !== ws && w && ws && w.ws && w.ws === ws.ws) existing.writers.delete(w);
     }
     existing.writers.add(ws);
+    rememberWatcher(existing, ws);
     if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
     // Reconnect recovery. The browser↔server WS drops on a tab/window switch (and
     // mobile backgrounding); while it's down, every frame the upstream relay sends
@@ -1149,6 +1153,7 @@ export async function attachSession(sessionId, ws, normalize) {
     writers: new Set([ws]),
   };
   activeRemoteSessions.set(sessionId, entry);
+  rememberWatcher(entry, ws);
 
   if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
 
@@ -1504,7 +1509,7 @@ async function openRemoteUpstream(sessionId, entry) {
     // existing permission UI. `rc:` prefixes the id so the answer routes back here.
     if (m.type === 'control_request' && m.request?.subtype === 'can_use_tool') {
       const rawId = m.request_id || crypto.randomUUID();
-      pendingRemotePermissions.set(rawId, { sessionId });
+      pendingRemotePermissions.set(rawId, { sessionId, input: m.request.input });
       emit(createNormalizedMessage({
         kind: 'permission_request',
         requestId: `rc:${rawId}`,
@@ -1699,7 +1704,7 @@ export async function emitOutstandingPermission(sessionId, ws) {
   }
   const open = last;
 
-  pendingRemotePermissions.set(open.requestId, { sessionId });
+  pendingRemotePermissions.set(open.requestId, { sessionId, input: open.input });
   const frame = createNormalizedMessage({
     kind: 'permission_request',
     requestId: `rc:${open.requestId}`,
@@ -2124,7 +2129,9 @@ export function resolveRemotePermission(requestId, decision) {
       subtype: 'success',
       request_id: rawId,
       response: allow
-        ? { behavior: 'allow', updatedInput: decision.updatedInput ?? {} }
+        // An Allow without updatedInput (older app builds) means "as asked":
+        // run the tool with the input it requested, never with an empty one.
+        ? { behavior: 'allow', updatedInput: decision.updatedInput ?? pending.input ?? {} }
         : { behavior: 'deny', message: decision.message ?? 'Denied' },
     },
   }));

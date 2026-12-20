@@ -1300,6 +1300,10 @@ export type SandboxCommandService = {
  * sender serializes this object verbatim as its JSON body, and the APNs sender
  * maps it into the `aps` payload. Do not rename fields without updating both apps.
  * `collapseId` lets a newer alert for the same session replace an older one.
+ * `kind: 'needs_input'` marks "an agent is waiting on you" (an open approval or
+ * question): Android routes it to its own channel, APNs sends it top-level next
+ * to sessionId and as a time-sensitive alert, and it never carries a collapseId
+ * (a later turn-complete push must not replace it).
  */
 export type MobilePushAlert = {
   title: string;
@@ -1307,4 +1311,5 @@ export type MobilePushAlert = {
   sessionId?: string | null;
   projectId?: string | null;
   collapseId?: string | null;
+  kind?: 'needs_input' | null;
 };

@@ -35,6 +35,7 @@ import crypto from 'crypto';
 import { WebSocket } from 'ws';
 import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
+import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 
 const CX_PREFIX = 'cxs_';
@@ -596,6 +597,7 @@ function emitFrame(entry, frame) {
   // Turn-completion push observer: sees the session stream even with zero
   // live writers (backgrounded app) — exactly when the push is wanted.
   noteTurnNotifyFrame(entry, frame);
+  noteNeedsInputFrame(entry, frame);
   pushReplayFrame(entry, frame);
   fanOut(entry, frame);
 }
@@ -808,6 +810,7 @@ export async function attachCxSession(sessionId, ws) {
       if (w.ws && ws.ws && w.ws === ws.ws) entry.writers.delete(w);
     }
     entry.writers.add(ws);
+    rememberWatcher(entry, ws);
   }
   const state = connState(parsed.agent);
   state.sessions.add(sessionId);

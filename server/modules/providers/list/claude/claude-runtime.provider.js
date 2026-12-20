@@ -813,7 +813,7 @@ async function queryClaudeSDK(command, options = {}, ws, context) {
         sessionId: sessionId || capturedSessionId || null,
         kind: 'action_required',
         code: 'permission.required',
-        meta: { toolName, sessionName: sessionSummary },
+        meta: { toolName, toolInput: input, sessionName: sessionSummary },
         severity: 'warning',
         requiresUserAction: true,
         dedupeKey: `claude:permission:${sessionId || capturedSessionId || 'none'}:${requestId}`

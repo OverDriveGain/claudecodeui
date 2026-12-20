@@ -50,6 +50,7 @@ import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/
 import { createNormalizedMessage } from '../shared/utils.js';
 
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
+import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 
 const VB_PREFIX = 'vbs_';
 const REGISTRY_DIR = () =>
@@ -683,6 +684,7 @@ function pushReplayFrame(entry, frame) {
 
 function emitFrame(entry, frame) {
   noteTurnNotifyFrame(entry, frame);
+  noteNeedsInputFrame(entry, frame);
   pushReplayFrame(entry, frame);
   fanOut(entry, frame);
 }
@@ -957,6 +959,7 @@ export async function attachVbSession(sessionId, ws) {
       if (w.ws && ws.ws && w.ws === ws.ws) entry.writers.delete(w);
     }
     entry.writers.add(ws);
+    rememberWatcher(entry, ws);
   }
   connState(parsed.agent).sessions.add(sessionId);
   // Connecting lets the broker re-deliver approvals nobody acknowledged; ones a
