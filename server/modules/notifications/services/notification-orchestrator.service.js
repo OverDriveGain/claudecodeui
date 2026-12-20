@@ -239,9 +239,11 @@ function describeNeedsInput(toolName, input) {
     const question = firstString(questions[0]?.question, args.question);
     return question || 'The agent has a question for you';
   }
-  const command = firstString(args.command, args.cmd);
+  // Kimi approvals carry their target in a structured `display` object.
+  const display = args.display && typeof args.display === 'object' ? args.display : {};
+  const command = firstString(args.command, args.cmd, display.command);
   if (command) return `Run: ${command}`;
-  const file = firstString(args.file_path, args.filePath, args.path, args.notebook_path);
+  const file = firstString(args.file_path, args.filePath, args.path, args.notebook_path, display.path, display.file_path);
   if (file) return `${tool}: ${file}`;
   const action = firstString(args.action, typeof args.display === 'string' ? args.display : '');
   if (action) return `${tool}: ${action}`;

@@ -669,9 +669,16 @@ router.post(
 router.post(
   '/:provider/sessions/:sessionId/active-effort',
   asyncHandler(async (req: Request, res: Response) => {
-    const provider = parseProvider(req.params.provider);
+    const harness = liveHarnessService.parseHarness(req.params.provider);
     const sessionId = parseSessionId(req.params.sessionId);
     const effort = parseSessionEffortPayload(req.body);
+    if (harness) {
+      // A live agent has no session row: the composer sends the effort with
+      // each message, so acknowledge the pick without storing it.
+      res.json(createApiSuccessResponse({ provider: harness, sessionId, effort, source: 'session' as const }));
+      return;
+    }
+    const provider = parseProvider(req.params.provider);
     const stored = providerModelsService.setSessionEffort(provider, sessionId, effort);
     // Mirror active-model behavior for a composer that picked an effort just
     // before the session gateway created its row.
@@ -685,6 +692,13 @@ router.post(
 router.get(
   '/:provider/skills',
   asyncHandler(async (req: Request, res: Response) => {
+    // Live-only harnesses have no MyMu-side skill store: the agent's own
+    // server owns its skills, so the composer simply offers none.
+    const harness = liveHarnessService.parseHarness(req.params.provider);
+    if (harness) {
+      res.json(createApiSuccessResponse({ provider: harness, skills: [] }));
+      return;
+    }
     const provider = parseProvider(req.params.provider);
     const workspacePath = readOptionalQueryString(req.query.workspacePath);
     const skills = await providerSkillsService.listProviderSkills(provider, { workspacePath });

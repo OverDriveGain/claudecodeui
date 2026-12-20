@@ -17,6 +17,7 @@ import {
   listVbModels,
   parseVbId,
   setVbSessionModel,
+  hasVbCredential,
 } from '@/remote-control/vb-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
@@ -39,6 +40,8 @@ type LiveHarnessEngine = {
   setModel(sessionId: string, model: string): boolean;
   /** Whether setModel reaches the agent at once (vs on its next turn). */
   appliesNow: boolean;
+  /** Whether a registered agent holds a provider credential; absent = "lists models". */
+  hasCredential?: (agent: string | null) => Promise<boolean>;
 };
 
 type LiveHarnessServiceDependencies = {
@@ -100,6 +103,7 @@ const defaultEngines: Partial<Record<LiveHarnessProvider, LiveHarnessEngine>> = 
     // `config/model/write` (session only) on the agent's attached session; a
     // session it isn't attached to gets the pick right before its next turn.
     appliesNow: true,
+    hasCredential: hasVbCredential,
   },
 };
 
@@ -185,6 +189,13 @@ export function createLiveHarnessService(dependencies: LiveHarnessServiceDepende
         return { installed: false, provider: harness, authenticated: false, email: null, method: null };
       }
       try {
+        if (engine.hasCredential) {
+          const authenticated = await engine.hasCredential(null);
+          return {
+            installed: true, provider: harness, authenticated, email: null, method: 'agent-server',
+            ...(authenticated ? {} : { error: 'The agent has no provider credential (API key) configured.' }),
+          };
+        }
         const models = await engine.listModels(null);
         return {
           installed: true,

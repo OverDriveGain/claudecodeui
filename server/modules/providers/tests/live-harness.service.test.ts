@@ -92,3 +92,14 @@ test('the default service routes vibe through vb-client', async () => {
   assert.equal(liveHarnessService.parseHarness('vibe'), 'vibe');
   assert.equal(liveHarnessService.getCapabilities('vibe').provider, 'vibe');
 });
+
+test('auth status uses the engine credential check when it has one', async () => {
+  let hasKey = false;
+  const { engine } = stubEngine({ prefix: 'vbs_', hasCredential: async () => hasKey });
+  const service = createLiveHarnessService({ engines: { vibe: engine }, isAllowed: async () => true });
+  const keyless = await service.getAuthStatus('vibe');
+  assert.equal(keyless.authenticated, false, 'a keyless agent that still lists models is not logged in');
+  assert.match(keyless.error || '', /credential/);
+  hasKey = true;
+  assert.equal((await service.getAuthStatus('vibe')).authenticated, true);
+});

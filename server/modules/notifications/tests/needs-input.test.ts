@@ -85,8 +85,12 @@ test('alert: needs_input carries the question or command, no collapse id', async
       userId, provider: 'codex', sessionId: 'cxs_a_2', sessionName: 'cx',
       toolName: 'Edit', toolInput: { file_path: '/srv/app.ts' }, requestId: 'cx:a:2',
     });
+    notifyNeedsInput({
+      userId, provider: 'kimi', sessionId: 'kms_a_3', sessionName: 'k',
+      toolName: 'Write', toolInput: { action: 'Writing a.txt', display: { kind: 'file_io', path: '/w/a.txt' } }, requestId: 'km:a:3',
+    });
     notifyTurnCompleted({ userId, provider: 'kimi', sessionId: 'kms_a_1', sessionName: 'kimi-agent', replyPreview: 'Done.' });
-    for (let i = 0; i < 50 && received.length < 4; i += 1) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 50 && received.length < 5; i += 1) await new Promise((r) => setTimeout(r, 20));
 
     const byBody = new Map(received.map((r) => [r.body, r]));
     assert.deepEqual(byBody.get('Run: rm -rf build'), {
@@ -95,6 +99,7 @@ test('alert: needs_input carries the question or command, no collapse id', async
     });
     assert.equal(byBody.get('Deploy to box now?')?.kind, 'needs_input');
     assert.equal(byBody.get('Edit: /srv/app.ts')?.kind, 'needs_input');
+    assert.equal(byBody.get('Write: /w/a.txt')?.kind, 'needs_input', "Kimi's display.path names the file");
     const done = byBody.get('Done.');
     assert.equal(done?.collapseId, 'kms_a_1', 'turn-complete still collapses per session');
     assert.equal(done?.kind, undefined);

@@ -1096,6 +1096,19 @@ export async function listVbModels(agentName) {
   }));
 }
 
+/**
+ * Whether the agent's app-server holds a credential for its provider
+ * (`setup/status` → `hasApiKey`). A keyless agent still lists models, so the
+ * model list alone can't stand in for "logged in".
+ * Consumer: providers live-harness service (auth status).
+ */
+export async function hasVbCredential(agentName) {
+  const reg = agentName ? registration(agentName) : listVbRegistrations()[0];
+  if (!reg) return false;
+  const data = await vbRpc(reg.name, 'setup/status', {});
+  return Boolean(data?.hasApiKey);
+}
+
 // ── slash commands ───────────────────────────────────────────────────────────
 
 function infoFrame(sessionId, text) {

@@ -12,6 +12,15 @@ import { api } from '../../../../utils/api';
 import { useRemoteHosts } from '../../../../utils/remoteHosts';
 import { agentHostKey, hostKeyLabel, toggleHostHidden, useHiddenHosts } from '../../../../utils/hostFocus';
 
+/** The harness behind a live agent session, from its id prefix (claude relay otherwise). */
+const agentProviderOf = (sessionId: string): string => {
+  if (sessionId.startsWith('ocs_')) return 'opencode';
+  if (sessionId.startsWith('cxs_')) return 'codex';
+  if (sessionId.startsWith('kms_')) return 'kimi';
+  if (sessionId.startsWith('vbs_')) return 'vibe';
+  return 'claude';
+};
+
 type AgentsListProps = {
   agents: Project[];
   selectedSession: ProjectSession | null;
@@ -152,8 +161,8 @@ export default function AgentsList({
                 onClick={() => onSessionSelect({
                   ...session,
                   // The id prefix IS the harness: ocs_ = OpenCode, cxs_ = Codex,
-                  // everything else is a claude relay agent.
-                  provider: session.id.startsWith('ocs_') ? 'opencode' : session.id.startsWith('cxs_') ? 'codex' : 'claude',
+                  // kms_ = Kimi, vbs_ = Vibe, everything else is a claude relay agent.
+                  provider: agentProviderOf(session.id),
                 } as SessionWithProvider, agent.projectId)}
               >
                 {/* Liveliness: spinner while working/starting, dot otherwise */}

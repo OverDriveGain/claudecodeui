@@ -2,6 +2,14 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.41] — MyMu (2026-12-20)
+
+### Bug Fixes
+
+* **Vibe login status is honest** — `/api/providers/vibe/auth/status` reads the agent's `setup/status.hasApiKey`; a keyless agent (which still lists models) now reports `authenticated: false` with a reason.
+* **"Needs you" push names Kimi's target** — Kimi approvals carry their file/command in a structured `display`; the push body now reads `Write: /path/file` / `Run: <command>` instead of the action label.
+* **Web UI treats Kimi and Vibe agents as themselves** — the sidebar opens `kms_…` / `vbs_…` sessions with provider `kimi` / `vibe` (their own model picker and capabilities, a lettered logo badge instead of Claude's), and the composer's skills / effort calls for those providers answer cleanly (no skills; effort acknowledged and sent with each message) instead of 400.
+
 ## [1.37.40] — MyMu (2026-12-20)
 
 ### Features
