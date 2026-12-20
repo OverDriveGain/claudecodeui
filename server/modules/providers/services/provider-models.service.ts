@@ -17,6 +17,7 @@ import {
 } from '@/remote-control/rc-client.js';
 import { getOcActiveModel, setOcSessionModel } from '@/remote-control/oc-client.js';
 import { getCxActiveModel, setCxSessionModel } from '@/remote-control/cx-client.js';
+import { getKmActiveModel, setKmSessionModel } from '@/remote-control/km-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
 /** Session-row access the service needs, narrowed so tests can stub it. */
@@ -52,9 +53,10 @@ type ProviderModelsRemoteAgents = {
 };
 
 /**
- * Live OpenCode (ocs_) / Codex (cxs_) agents driven through their own servers
- * (oc-client / cx-client). Neither harness can switch a model out-of-band, so
- * `holdModel` keeps a pick for the agent's next turn.
+ * Live OpenCode (ocs_) / Codex (cxs_) / Kimi (kms_) agents driven through their
+ * own servers (oc-client / cx-client / km-client). OpenCode and Codex can't
+ * switch a model out-of-band, so `holdModel` keeps a pick for the agent's next
+ * turn; Kimi applies it to the session at once and reports it when done.
  */
 type ProviderModelsLiveAgents = {
   getActiveModel(sessionId: string): Promise<
@@ -75,17 +77,22 @@ type ProviderModelsServiceDependencies = {
 const isRemoteAgentSessionId = (sessionId: string): boolean =>
   sessionId.startsWith('cse_') || sessionId.startsWith('session_');
 
-/** Live agents attached through their own harness server (OpenCode, Codex). */
-const isLiveEngineSessionId = (sessionId: string): boolean =>
-  sessionId.startsWith('ocs_') || sessionId.startsWith('cxs_');
+/** Live agents attached through their own harness server (OpenCode, Codex, Kimi). */
+const LIVE_ENGINES: Record<string, ProviderModelsLiveAgents> = {
+  ocs_: { getActiveModel: getOcActiveModel, holdModel: setOcSessionModel },
+  cxs_: { getActiveModel: getCxActiveModel, holdModel: setCxSessionModel },
+  // Kimi switches live (session profile), so its "hold" is applied at once.
+  kms_: { getActiveModel: getKmActiveModel, holdModel: setKmSessionModel },
+};
+
+const liveEngineFor = (sessionId: string): ProviderModelsLiveAgents | null =>
+  LIVE_ENGINES[sessionId.slice(0, 4)] ?? null;
+
+const isLiveEngineSessionId = (sessionId: string): boolean => liveEngineFor(sessionId) !== null;
 
 const defaultLiveAgents: ProviderModelsLiveAgents = {
-  getActiveModel: (sessionId) => (sessionId.startsWith('ocs_')
-    ? getOcActiveModel(sessionId)
-    : getCxActiveModel(sessionId)),
-  holdModel: (sessionId, model) => (sessionId.startsWith('ocs_')
-    ? setOcSessionModel(sessionId, model)
-    : setCxSessionModel(sessionId, model)),
+  getActiveModel: async (sessionId) => (await liveEngineFor(sessionId)?.getActiveModel(sessionId)) ?? null,
+  holdModel: (sessionId, model) => liveEngineFor(sessionId)?.holdModel(sessionId, model) ?? false,
 };
 
 const defaultRemoteAgents: ProviderModelsRemoteAgents = {
@@ -339,12 +346,14 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
       });
     }
     if (isLiveEngineSessionId(sessionId)) {
-      // No out-of-band switch in either harness: the pick rides on the
-      // agent's next turn. `applied: false` — nothing reached the agent yet.
+      // OpenCode/Codex: no out-of-band switch, the pick rides on the agent's
+      // next turn (`applied: false` — nothing reached the agent yet). Kimi:
+      // the session's setting is changed now (`applied: true`).
       live.holdModel(sessionId, model);
       // 'default' drops a held pick: answer with what the agent runs instead.
       if (model === 'default') return { ...(await resolveSessionModel(provider, { sessionId })), applied: false };
-      return { provider, sessionId, model, modelId: null, effort: null, source: 'pending', applied: false };
+      const applied = sessionId.startsWith('kms_');
+      return { provider, sessionId, model, modelId: null, effort: null, source: 'pending', applied };
     }
     const result = await remote.setModel(sessionId, model);
     if (!result.ok) {

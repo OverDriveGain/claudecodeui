@@ -33,6 +33,14 @@ import {
   getCxSessionCwd,
   getCxAccountErrors,
 } from '@/remote-control/cx-client.js';
+// Live Kimi Code agents (tenant-local `kimi web` servers) — fourth harness.
+import {
+  listKmAgents,
+  isKmSessionId,
+  parseKmId,
+  getKmSessionCwd,
+  getKmAccountErrors,
+} from '@/remote-control/km-client.js';
 import { currentAgentAllow, currentAgentDeny } from '@/services/user-context.js';
 import { resolveLocalSessionCwd } from '@/services/local-sessions.js';
 
@@ -187,6 +195,9 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
   try {
     ocValue = ocValue.concat(mapLocal(await listCxAgents()));
   } catch { /* registry unreadable → skip harness */ }
+  try {
+    ocValue = ocValue.concat(mapLocal(await listKmAgents()));
+  } catch { /* registry unreadable → skip harness */ }
   if (!remoteControlEnabled()) {
     agentCache = { at: now, value: ocValue, sessions: ocValue };
     return filterByUser(ocValue);
@@ -271,6 +282,10 @@ export async function isAgentCaptureAllowed(sessionId: string): Promise<boolean>
     const parsed = parseCxId(sessionId);
     return Boolean(parsed && agents.some((a) => a.title === parsed.agent));
   }
+  if (isKmSessionId(sessionId)) {
+    const parsed = parseKmId(sessionId);
+    return Boolean(parsed && agents.some((a) => a.title === parsed.agent));
+  }
   // Not the current leaf — allow any OTHER session of a visible agent too (same
   // capture + per-user title filters). An agent restart rotates the leaf id; views
   // still open on the previous session must keep browsing/driving it.
@@ -326,6 +341,13 @@ export async function getRemoteAgentCwd(sessionId: string): Promise<string | nul
       return null;
     }
   }
+  if (isKmSessionId(sessionId)) {
+    try {
+      return (await getKmSessionCwd(sessionId)) || null;
+    } catch {
+      return null;
+    }
+  }
   // Prefer claude's own per-host session registry (~/.claude/sessions/*.json): it
   // holds the real cwd for a bridge session, which the relay reports as empty. This
   // resolves any agent running on THIS host with no relay round-trip. Cross-host
@@ -362,5 +384,8 @@ export function listAccountErrors(): AccountError[] {
   try {
     errors = errors.concat((getCxAccountErrors() as AccountError[]) ?? []);
   } catch { /* cx registry probe errors unavailable */ }
+  try {
+    errors = errors.concat((getKmAccountErrors() as AccountError[]) ?? []);
+  } catch { /* km registry probe errors unavailable */ }
   return errors;
 }

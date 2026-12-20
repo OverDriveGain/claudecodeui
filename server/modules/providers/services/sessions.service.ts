@@ -17,6 +17,7 @@ import { getSessionEventsCached as getRemoteSessionEventsCached } from '@/remote
 // Live OpenCode agents — history rows from the agent's own server / MyMu cache.
 import { getOcSessionRows } from '@/remote-control/oc-client.js';
 import { getCxSessionRows, normalizeCxItems } from '@/remote-control/cx-client.js';
+import { getKmSessionRows, normalizeKmItems } from '@/remote-control/km-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 import { deriveContextUsage, usageContextTokens } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { currentAgentAllow, currentLinuxUser, isNameAllowedForUser, isNameDeniedForUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
@@ -362,17 +363,18 @@ export const sessionsService = {
       return { messages: normalized.slice(start, end), total, hasMore: start > 0, offset, limit };
     }
 
-    // Live Codex agent session (cxs_…): ThreadItem rows from the agent's own
-    // `codex app-server` when reachable, else the MyMu-side item cache —
+    // Live Codex (cxs_…) / Kimi (kms_…) agent session: item rows from the
+    // agent's own server when reachable, else the MyMu-side item cache —
     // translated through the same item mapper the live stream uses.
-    if (sessionId.startsWith('cxs_')) {
+    if (sessionId.startsWith('cxs_') || sessionId.startsWith('kms_')) {
       if (!(await isAgentCaptureAllowed(sessionId))) {
         return { messages: [], total: 0, hasMore: false, offset: 0, limit: null };
       }
       const limit = options.limit ?? null;
       const offset = Math.max(0, options.offset ?? 0);
-      const rows = await getCxSessionRows(sessionId);
-      const normalized = normalizeCxItems(rows, sessionId) as NormalizedMessage[];
+      const normalized = (sessionId.startsWith('kms_')
+        ? normalizeKmItems(await getKmSessionRows(sessionId), sessionId)
+        : normalizeCxItems(await getCxSessionRows(sessionId), sessionId)) as NormalizedMessage[];
       const totalNormalized = normalized.length;
       let total = 0;
       for (const msg of normalized) {

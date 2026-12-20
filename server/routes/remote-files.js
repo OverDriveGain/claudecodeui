@@ -362,8 +362,8 @@ async function resolveDeliveredPath(sessionId, requestedPath) {
         ? path.resolve(requestedPath)
         : (cwd ? path.resolve(cwd, requestedPath) : path.resolve(requestedPath));
     // Delivered-file tracking derives from the claude relay event stream;
-    // OpenCode/Codex agent sessions have none, so never hit the relay with their ids.
-    if (sessionId.startsWith('ocs_') || sessionId.startsWith('cxs_')) return { delivered: false, resolved };
+    // OpenCode/Codex/Kimi agent sessions have none, so never hit the relay with their ids.
+    if (sessionId.startsWith('ocs_') || sessionId.startsWith('cxs_') || sessionId.startsWith('kms_')) return { delivered: false, resolved };
     const warm = await getSessionEventsCached(sessionId, { topUp: false }).catch(() => []);
     if (deriveDeliveredPaths(warm, cwd).has(resolved)) return { delivered: true, resolved };
     const fresh = await getSessionEventsCached(sessionId, { topUp: true }).catch(() => []);

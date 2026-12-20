@@ -4,6 +4,7 @@ import { providerAuthService } from '@/modules/providers/services/provider-auth.
 import { providerCapabilitiesService } from '@/modules/providers/services/provider-capabilities.service.js';
 import { providerMcpService } from '@/modules/providers/services/mcp.service.js';
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
+import { liveHarnessService } from '@/modules/providers/services/live-harness.service.js';
 import { remoteSessionClearService } from '@/modules/providers/services/remote-session-clear.service.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
@@ -492,6 +493,11 @@ const parseCustomProviderModelPayload = (payload: unknown): CustomProviderModelI
 router.get(
   '/:provider/auth/status',
   asyncHandler(async (req: Request, res: Response) => {
+    const harness = liveHarnessService.parseHarness(req.params.provider);
+    if (harness) {
+      res.json(createApiSuccessResponse(await liveHarnessService.getAuthStatus(harness)));
+      return;
+    }
     const provider = parseProvider(req.params.provider);
     const status = await providerAuthService.getProviderAuthStatus(provider);
     res.json(createApiSuccessResponse(status));
@@ -531,12 +537,18 @@ const applyUserModelDeny = (
 router.get(
   '/:provider/models',
   asyncHandler(async (req: Request, res: Response) => {
-    const provider = parseProvider(req.params.provider);
-    const catalog = await providerModelsService.getProviderModels(provider);
     // MYMU (F8): trim the requesting user's blocked models from the response.
     const authedUser = (req as Request & {
       user?: { model_deny?: string | null };
     }).user;
+    const harness = liveHarnessService.parseHarness(req.params.provider);
+    if (harness) {
+      const models = applyUserModelDeny(await liveHarnessService.getModels(harness), effectiveModelDeny(authedUser));
+      res.json(createApiSuccessResponse({ provider: harness, models }));
+      return;
+    }
+    const provider = parseProvider(req.params.provider);
+    const catalog = await providerModelsService.getProviderModels(provider);
     const models = applyUserModelDeny(catalog, effectiveModelDeny(authedUser));
     res.json(createApiSuccessResponse({ provider, models }));
   }),
@@ -581,6 +593,12 @@ router.delete(
 router.get(
   '/:provider/sessions/:sessionId/active-model',
   asyncHandler(async (req: Request, res: Response) => {
+    const harness = liveHarnessService.parseHarness(req.params.provider);
+    if (harness) {
+      const sessionId = parseSessionId(req.params.sessionId);
+      res.json(createApiSuccessResponse(await liveHarnessService.resolveSessionModel(harness, sessionId)));
+      return;
+    }
     const provider = parseProvider(req.params.provider);
     const sessionId = parseSessionId(req.params.sessionId);
     const requestedModel = readOptionalQueryString(req.query.requestedModel);
@@ -600,7 +618,7 @@ router.get(
 router.post(
   '/:provider/sessions/:sessionId/active-model',
   asyncHandler(async (req: Request, res: Response) => {
-    const provider = parseProvider(req.params.provider);
+    const harness = liveHarnessService.parseHarness(req.params.provider);
     const sessionId = parseSessionId(req.params.sessionId);
     const model = parseSessionModelPayload(req.body);
     // MYMU F8: a pick now takes effect without a send, so the block-list the
@@ -612,6 +630,11 @@ router.post(
         statusCode: 403,
       });
     }
+    if (harness) {
+      res.json(createApiSuccessResponse(await liveHarnessService.applySessionModel(harness, sessionId, model)));
+      return;
+    }
+    const provider = parseProvider(req.params.provider);
     if (providerModelsService.isRemoteAgentSession(provider, sessionId)) {
       res.json(createApiSuccessResponse(
         await providerModelsService.applyRemoteSessionModel(provider, sessionId, model),
@@ -757,7 +780,10 @@ router.get(
   '/capabilities',
   asyncHandler(async (_req: Request, res: Response) => {
     res.json(createApiSuccessResponse({
-      providers: providerCapabilitiesService.listAllProviderCapabilities(),
+      providers: [
+        ...providerCapabilitiesService.listAllProviderCapabilities(),
+        ...liveHarnessService.listCapabilities(),
+      ],
     }));
   }),
 );
@@ -765,6 +791,11 @@ router.get(
 router.get(
   '/:provider/capabilities',
   asyncHandler(async (req: Request, res: Response) => {
+    const harness = liveHarnessService.parseHarness(req.params.provider);
+    if (harness) {
+      res.json(createApiSuccessResponse(liveHarnessService.getCapabilities(harness)));
+      return;
+    }
     const provider = parseProvider(req.params.provider);
     res.json(createApiSuccessResponse(
       providerCapabilitiesService.getProviderCapabilities(provider),
@@ -809,9 +840,13 @@ router.get(
             sessions.push({ sessionId: agent.id, provider: 'opencode' });
             continue;
           }
-          // Codex agents likewise — no relay event cache.
+          // Codex / Kimi agents likewise — no relay event cache.
           if (agent.id.startsWith('cxs_')) {
             sessions.push({ sessionId: agent.id, provider: 'codex' });
+            continue;
+          }
+          if (agent.id.startsWith('kms_')) {
+            sessions.push({ sessionId: agent.id, provider: 'kimi' });
             continue;
           }
           // True turn start from the warm event cache (no relay round-trip) so
