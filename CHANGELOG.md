@@ -2,6 +2,12 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.43] — MyMu (2026-12-21)
+
+### Security
+
+* **Agent identity: per-publisher scoped tokens** — on a multi-tenant host one shared `RC_IDENTITY_TOKEN` let any publisher name any listed session, including another tenant's, and a bound name passes capture and per-user policy under that name. New scoped tokens from `RC_IDENTITY_TOKENS_FILE` (JSON, must be mode 0600) or inline `RC_IDENTITY_TOKENS`: `{"tokens":[{"label","token","names":[globs]}]}`, globs with `RC_AGENT_ALLOW` semantics. A scoped POST for a name outside its globs is refused (403 `name_out_of_scope`) and never stored; a scoped binding only applies to a session the publisher has claimed — the session's own relay title matched its globs at least once in this process — so a later retitle keeps it but another tenant's session can't be renamed or exposed (403 `session_claimed` once claimed by someone else). Bindings are stored per publisher, so a squatter can't displace the rightful one; a shared-token binding outranks scoped ones. `GET` with a scoped token lists only its own bindings; every binding now reports `publisher` and `applied`, POST reports `claimed`. Invalid config disables scoped tokens only (fail closed); config is re-read on change; `RC_IDENTITY_TOKEN` is unchanged and unrestricted.
+
 ## [1.37.42] — MyMu (2026-12-21)
 
 ### Features

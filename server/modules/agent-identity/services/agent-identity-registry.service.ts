@@ -13,6 +13,22 @@
 // only), so a publisher cannot conjure sessions — it can only name ones this
 // deployment's own accounts already see. Entries are in-memory with a TTL;
 // publishers refresh every ~60s, so a restart heals within a minute.
+//
+// Publishers (see identity-tokens.service): the shared RC_IDENTITY_TOKEN is
+// unrestricted. A SCOPED token (RC_IDENTITY_TOKENS[_FILE]) may only bind names
+// matching its globs (else refused, never stored), and its binding is applied
+// only to a session it has CLAIMED: a session is claimed by the first scoped
+// publisher whose globs match the session's own relay title while it holds a
+// fresh binding for it. The claim then sticks for the life of the process, so a
+// later retitle ("Asking a question") keeps the binding, while a tenant can
+// never rename or hijack a session whose title never matched its globs — e.g.
+// bind another tenant's session under its own prefix to expose it to its users.
+// Bindings are stored per (session, publisher), so a squatter's binding cannot
+// displace the rightful publisher's; a shared-token binding outranks scoped ones.
+// Claims are in memory: after a restart a scoped binding re-applies once the
+// session's title matches the publisher's globs again.
+
+import { publisherAllowsName } from '@/modules/agent-identity/services/identity-tokens.service.js';
 
 /** How long a binding stays authoritative without a refresh (publishers refresh every ~60s). */
 const DEFAULT_TTL_MS = 5 * 60_000;
@@ -38,9 +54,27 @@ export type AgentIdentityBinding = {
   publishedAt: number | null;
   /** This server's clock (epoch ms) when the binding was last received. */
   receivedAt: number;
+  /** Who published it: null = the unrestricted shared token, else the scoped token's label. */
+  publisher: string | null;
 };
 
-const bindings = new Map<string, AgentIdentityBinding>();
+/**
+ * Outcome of a publish. `claimed` = the binding is eligible to apply (shared
+ * token, or a scoped publisher that holds the session's claim); false = stored
+ * but waiting for the session's relay title to match the publisher's globs.
+ * Consumer: agent-identity routes (POST status + body).
+ */
+export type AgentIdentityRecordResult =
+  | { ok: true; claimed: boolean }
+  | { ok: false; reason: 'name_out_of_scope' | 'session_claimed'; error: string };
+
+// sessionKey → (publisherKey → binding). publisherKey '' = shared token.
+const bindings = new Map<string, Map<string, AgentIdentityBinding>>();
+// sessionKey → scoped publisher label that claimed the session (insertion order = age).
+const claims = new Map<string, string>();
+let bindingCount = 0;
+
+const publisherKey = (publisher: string | null): string => publisher ?? '';
 
 function ttlMs(): number {
   const raw = Number.parseInt(process.env.RC_IDENTITY_TTL_MS || '', 10);
@@ -66,8 +100,38 @@ function isFresh(binding: AgentIdentityBinding, now: number): boolean {
 }
 
 function pruneExpired(now: number): void {
-  for (const [key, binding] of bindings) {
-    if (!isFresh(binding, now)) bindings.delete(key);
+  for (const [key, perPublisher] of bindings) {
+    for (const [pub, binding] of perPublisher) {
+      if (!isFresh(binding, now)) {
+        perPublisher.delete(pub);
+        bindingCount -= 1;
+      }
+    }
+    if (perPublisher.size === 0) bindings.delete(key);
+  }
+}
+
+/** Drop the globally oldest binding (cap enforcement; only reached by a misbehaving publisher). */
+function evictOldest(): void {
+  let oldest: { key: string; pub: string; at: number } | null = null;
+  for (const [key, perPublisher] of bindings) {
+    for (const [pub, binding] of perPublisher) {
+      if (!oldest || binding.receivedAt < oldest.at) oldest = { key, pub, at: binding.receivedAt };
+    }
+  }
+  if (!oldest) return;
+  const perPublisher = bindings.get(oldest.key);
+  perPublisher?.delete(oldest.pub);
+  if (perPublisher && perPublisher.size === 0) bindings.delete(oldest.key);
+  bindingCount -= 1;
+}
+
+function rememberClaim(key: string, publisher: string): void {
+  claims.set(key, publisher);
+  while (claims.size > MAX_BINDINGS) {
+    const first = claims.keys().next().value;
+    if (first === undefined) break;
+    claims.delete(first);
   }
 }
 
@@ -108,48 +172,111 @@ export function parseAgentIdentityPayload(
       cwd: optionalString(raw.cwd),
       publishedAt,
       receivedAt: now,
+      publisher: null,
     },
   };
 }
 
 /**
- * Store (or refresh) a binding, keyed by relay session id. A later binding for
- * the same session replaces the earlier one (an agent can be renamed by its
- * publisher). Consumer: agent-identity routes.
+ * Store (or refresh) `publisher`'s binding for a relay session (null = the
+ * shared unrestricted token). A scoped publisher is refused — nothing stored —
+ * when the name is outside its globs or another scoped publisher holds the
+ * session's claim. A later binding from the same publisher replaces its earlier
+ * one (an agent can be renamed). Consumer: agent-identity routes (POST).
  */
-export function recordAgentIdentity(binding: AgentIdentityBinding): void {
-  pruneExpired(binding.receivedAt);
+export function recordAgentIdentity(
+  binding: AgentIdentityBinding,
+  publisher: string | null,
+): AgentIdentityRecordResult {
   const key = sessionKey(binding.sessionId);
-  bindings.delete(key); // re-insert so Map order tracks recency for the cap below
-  bindings.set(key, binding);
-  while (bindings.size > MAX_BINDINGS) {
-    const oldest = bindings.keys().next().value;
-    if (oldest === undefined) break;
-    bindings.delete(oldest);
+  if (publisher !== null) {
+    if (!publisherAllowsName(publisher, binding.name)) {
+      return { ok: false, reason: 'name_out_of_scope', error: `this token may not bind the name "${binding.name}"` };
+    }
+    const claimant = claims.get(key);
+    if (claimant !== undefined && claimant !== publisher) {
+      return { ok: false, reason: 'session_claimed', error: 'this session is claimed by another publisher' };
+    }
   }
+  pruneExpired(binding.receivedAt);
+  let perPublisher = bindings.get(key);
+  if (!perPublisher) {
+    perPublisher = new Map();
+    bindings.set(key, perPublisher);
+  }
+  const pub = publisherKey(publisher);
+  if (!perPublisher.has(pub)) bindingCount += 1;
+  perPublisher.set(pub, { ...binding, publisher });
+  while (bindingCount > MAX_BINDINGS) evictOldest();
+  return { ok: true, claimed: publisher === null || claims.get(key) === publisher };
 }
 
 /**
- * The fresh binding for a relay session id (either id form), or null. Consumer:
- * rc.service — names a relay session by its binding before capture policy,
- * per-user filters and dedup.
+ * The binding in effect for a relay session id (either id form), or null:
+ * a fresh shared-token binding first; else the fresh binding of the scoped
+ * publisher that holds the session's claim (name still within its globs).
+ * `relayTitle` (the session's current relay title) lets an unclaimed session be
+ * claimed now by a publisher whose globs match it; omit it for a read-only look.
+ * Consumer: rc.service — names a relay session by its binding before capture
+ * policy, per-user filters and dedup.
  */
-export function getAgentIdentity(sessionId: string, now = Date.now()): AgentIdentityBinding | null {
+export function getAgentIdentity(
+  sessionId: string,
+  relayTitle?: string,
+  now = Date.now(),
+): AgentIdentityBinding | null {
   if (!sessionId) return null;
-  const binding = bindings.get(sessionKey(sessionId));
-  return binding && isFresh(binding, now) ? binding : null;
+  const key = sessionKey(sessionId);
+  const perPublisher = bindings.get(key);
+  if (!perPublisher) return null;
+  const shared = perPublisher.get('');
+  if (shared && isFresh(shared, now)) return shared;
+  let claimant = claims.get(key);
+  if (claimant === undefined && relayTitle) {
+    const title = cleanName(relayTitle);
+    const candidates = [...perPublisher.values()]
+      .filter((b) => b.publisher !== null && isFresh(b, now))
+      .sort((a, b) => b.receivedAt - a.receivedAt);
+    for (const candidate of candidates) {
+      const pub = candidate.publisher as string;
+      if (publisherAllowsName(pub, title) && publisherAllowsName(pub, candidate.name)) {
+        rememberClaim(key, pub);
+        claimant = pub;
+        break;
+      }
+    }
+  }
+  if (claimant === undefined) return null;
+  const binding = perPublisher.get(claimant);
+  return binding && isFresh(binding, now) && publisherAllowsName(claimant, binding.name) ? binding : null;
 }
 
 /**
- * Every fresh binding, newest first. Consumer: agent-identity routes (GET, the
- * publisher's verification view).
+ * Every fresh binding, newest first — all of them when `publisher` is
+ * undefined (shared-token view), else only that publisher's own (null = the
+ * shared token's). Consumer: agent-identity routes (GET, the publisher's
+ * verification view).
  */
-export function listAgentIdentities(now = Date.now()): AgentIdentityBinding[] {
+export function listAgentIdentities(publisher?: string | null, now = Date.now()): AgentIdentityBinding[] {
   pruneExpired(now);
-  return [...bindings.values()].sort((a, b) => b.receivedAt - a.receivedAt);
+  const all: AgentIdentityBinding[] = [];
+  for (const perPublisher of bindings.values()) all.push(...perPublisher.values());
+  return all
+    .filter((b) => publisher === undefined || b.publisher === publisher)
+    .sort((a, b) => b.receivedAt - a.receivedAt);
 }
 
-/** Drop every binding. Consumer: tests only (module-level state between cases). */
+/**
+ * Whether this binding is the one in effect for its session right now (read
+ * only — never creates a claim). Consumer: agent-identity routes (GET `applied`).
+ */
+export function isAgentIdentityApplied(binding: AgentIdentityBinding, now = Date.now()): boolean {
+  return getAgentIdentity(binding.sessionId, undefined, now) === binding;
+}
+
+/** Drop every binding and claim. Consumer: tests only (module-level state between cases). */
 export function clearAgentIdentities(): void {
   bindings.clear();
+  claims.clear();
+  bindingCount = 0;
 }

@@ -261,7 +261,7 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
         // consumer of the roster sees one consistent name. Only rows from this
         // server's own relay listing get here, so a binding for an unknown
         // session id is never applied.
-        const identity = getAgentIdentity(String(s.id ?? ''));
+        const identity = getAgentIdentity(String(s.id ?? ''), String(s.title ?? ''));
         return {
           ...mapRelayRow(s, multi),
           ...(identity ? { title: identity.name, nameSource: 'identity' as const, boundAt: identity.receivedAt } : {}),
