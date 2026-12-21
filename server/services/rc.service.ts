@@ -51,6 +51,7 @@ import {
 } from '@/remote-control/vb-client.js';
 import { currentAgentAllow, currentAgentDeny } from '@/services/user-context.js';
 import { resolveLocalSessionCwd } from '@/services/local-sessions.js';
+import { getAgentIdentity } from '@/modules/agent-identity/index.js';
 
 // Paging the whole fleet is heavier than a single request. The roster itself
 // changes slowly, but worker_status (the running dot) needs to feel live, and the
@@ -71,7 +72,38 @@ export type RemoteAgent = {
   createdAt?: string;
   account?: string; // owning claude.ai account label — set only when >1 account
   // is configured (RC_ACCOUNTS), so single-account deployments stay unchanged.
+  nameSource?: 'identity'; // set when `title` comes from a fresh agent-identity
+  // binding (the publisher's name for this session) instead of the relay title.
 };
+
+// Suffixes (`cse_X`/`session_X` → `X`) of every session in the last successful
+// relay listing, BEFORE capture policy. null = no listing fetched yet.
+let listedRelaySuffixes: Set<string> | null = null;
+const relaySuffix = (id: string): string => id.replace(/^(?:cse_|session_)/, '');
+
+/**
+ * Whether a relay session id (either form) was in this server's last relay
+ * listing — i.e. whether an agent-identity binding for it is in effect. null
+ * before the first listing. Consumer: agent-identity routes (publisher feedback).
+ */
+export function isRelaySessionListed(sessionId: string): boolean | null {
+  return listedRelaySuffixes ? listedRelaySuffixes.has(relaySuffix(sessionId)) : null;
+}
+
+/** Shape one rc-client relay row into the roster record (title as the relay reports it). */
+function mapRelayRow(s: Record<string, unknown>, multi: boolean): RemoteAgent & { active: boolean } {
+  return {
+    id: String(s.id ?? ''),
+    title: String(s.title ?? 'agent').trim() || 'agent',
+    connected: Boolean(s.connected),
+    active: Boolean(s.active),
+    running: Boolean(s.running),
+    repo: s.repo ? String(s.repo) : null,
+    lastEventAt: s.lastEventAt ? String(s.lastEventAt) : undefined,
+    createdAt: s.createdAt ? String(s.createdAt) : undefined,
+    account: multi && s.account ? String(s.account) : undefined,
+  };
+}
 
 /** Drop the leading slash a slash-command launch leaves on a session title. */
 function cleanAgentTitle(title: string): string {
@@ -218,19 +250,23 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
     // Only expose the account label when the deployment actually runs >1 account —
     // keeps single-account deployments visually and behaviourally identical.
     const multi = hasMultipleAccounts();
-    type Mapped = RemoteAgent & { active: boolean };
-    const mapped: Mapped[] = (Array.isArray(raw) ? raw : [])
-      .map((s: Record<string, unknown>) => ({
-        id: String(s.id ?? ''),
-        title: String(s.title ?? 'agent').trim() || 'agent',
-        connected: Boolean(s.connected),
-        active: Boolean(s.active),
-        running: Boolean(s.running),
-        repo: s.repo ? String(s.repo) : null,
-        lastEventAt: s.lastEventAt ? String(s.lastEventAt) : undefined,
-        createdAt: s.createdAt ? String(s.createdAt) : undefined,
-        account: multi && s.account ? String(s.account) : undefined,
-      }))
+    type Mapped = RemoteAgent & { active: boolean; boundAt?: number };
+    const rows: Array<Record<string, unknown>> = Array.isArray(raw) ? raw : [];
+    listedRelaySuffixes = new Set(rows.map((s) => relaySuffix(String(s.id ?? ''))).filter(Boolean));
+    const mapped: Mapped[] = rows
+      .map((s: Record<string, unknown>) => {
+        // Agent identity registry: a fresh binding names this session, whatever
+        // its relay title says right now ("Asking a question", auto-summary…).
+        // Applied BEFORE capture policy, per-user filters and dedup, so every
+        // consumer of the roster sees one consistent name. Only rows from this
+        // server's own relay listing get here, so a binding for an unknown
+        // session id is never applied.
+        const identity = getAgentIdentity(String(s.id ?? ''));
+        return {
+          ...mapRelayRow(s, multi),
+          ...(identity ? { title: identity.name, nameSource: 'identity' as const, boundAt: identity.receivedAt } : {}),
+        };
+      })
       // Capture policy matches the agent NAME, so test the cleaned title — a
       // slash-launched session ("/environment") must still match the "environment"
       // allow pattern, otherwise the live session is filtered out and only dead
@@ -245,20 +281,30 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
     // disconnected. listAgents is most-recent-first, so within a tier the newest wins.
     // Without this, the newest session is picked even when archived — and a send to it
     // 409s "not active" (the exact bug where a green agent can't be messaged).
+    // A session with a fresh identity binding IS its agent: it beats every
+    // session that merely carries the same title (zombies, pre-restart ids),
+    // whatever their drivability; between two bound sessions the newer binding
+    // wins. Unbound titles-alike stay reachable via `sessions` as before.
     const drivabilityTier = (a: Mapped): number =>
       a.connected && a.active ? 2 : a.connected ? 1 : 0;
+    const beats = (a: Mapped, cur: Mapped): boolean => {
+      if (a.boundAt !== undefined || cur.boundAt !== undefined) {
+        return (a.boundAt ?? -1) > (cur.boundAt ?? -1);
+      }
+      return drivabilityTier(a) > drivabilityTier(cur);
+    };
     const byKey = new Map<string, Mapped>();
     for (const a of mapped) {
       const key = cleanAgentTitle(a.title) || a.repo || a.id;
       const cur = byKey.get(key);
-      if (!cur || drivabilityTier(a) > drivabilityTier(cur)) byKey.set(key, a);
+      if (!cur || beats(a, cur)) byKey.set(key, a);
     }
 
     // Sort by recency (most-recently-active first), matching claude.ai "Recents".
     // Display the cleaned title; expose `connected` as the honest DRIVABLE state
     // (connected AND active) so the GUI's online dot reflects "can I message it".
     const value = [...byKey.values()]
-      .map((a) => ({ ...a, title: cleanAgentTitle(a.title) || a.title, connected: a.connected && a.active }))
+      .map(({ boundAt: _boundAt, ...a }) => ({ ...a, title: cleanAgentTitle(a.title) || a.title, connected: a.connected && a.active }))
       .concat(ocValue)
       .sort((a, b) =>
         String(b.lastEventAt ?? '').localeCompare(String(a.lastEventAt ?? '')),
@@ -266,7 +312,9 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
     agentCache = {
       at: now,
       value,
-      sessions: mapped.map((a) => ({ ...a, title: cleanAgentTitle(a.title) || a.title })).concat(ocValue),
+      sessions: mapped
+        .map(({ boundAt: _boundAt, ...a }) => ({ ...a, title: cleanAgentTitle(a.title) || a.title }))
+        .concat(ocValue),
     };
     return filterByUser(value);
   } catch {

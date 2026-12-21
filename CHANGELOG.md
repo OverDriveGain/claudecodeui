@@ -2,6 +2,12 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.42] — MyMu (2026-12-21)
+
+### Features
+
+* **Agent identity registry — live Claude agents keep their name** — a relay session used to be identified only by its title, which Claude Code rewrites on its own ("Asking a question" while a question card is open, auto-summaries), so a live agent could vanish or a dead same-titled session could answer for it. New `POST /api/agent-identity` (bearer `RC_IDENTITY_TOKEN`, no user login; unset = off, 503) takes `{name, session_id, …}` from an agent supervisor; while fresh (5 min TTL, `RC_IDENTITY_TTL_MS`, in memory) that session is named by the binding before capture policy, per-user allow/deny and dedup, and it wins its name over every session that merely carries the title (those stay reachable as other sessions). Bindings only apply to sessions in this server's own relay listing; no binding = the old title behaviour. `GET /api/agent-identity` lists fresh bindings with `listed`; agent projects in `/api/projects` carry `remoteNameSource: 'identity' | 'title'`.
+
 ## [1.37.41] — MyMu (2026-12-20)
 
 ### Bug Fixes

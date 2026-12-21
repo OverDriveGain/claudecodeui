@@ -3,6 +3,7 @@
 import './load-env.js';
 // MYMU: MyMu-owned module (version endpoint, deployment policy)
 import { mymuRoutes } from './modules/mymu/index.js';
+import { agentIdentityRoutes } from './modules/agent-identity/index.js';
 import fs, { promises as fsPromises } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -227,6 +228,11 @@ app.get('/health', (req, res) => {
         version: RUNNING_VERSION
     });
 });
+
+// MYMU: agent identity registry — machine publishers (agent supervisors) bind
+// relay session ids to agent names. Own bearer secret (RC_IDENTITY_TOKEN), no
+// user JWT, so it is mounted ahead of the optional API-key gate.
+app.use('/api/agent-identity', agentIdentityRoutes);
 
 // Optional API key validation (if configured)
 app.use('/api', validateApiKey);

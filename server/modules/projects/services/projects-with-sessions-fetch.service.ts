@@ -49,6 +49,7 @@ export type ProjectListItem = {
   // Owning claude.ai account label — set only when >1 account is configured, so the
   // sidebar can badge which login an agent belongs to.
   remoteAccount?: string;
+  remoteNameSource?: 'identity' | 'title';
 };
 
 export type ArchivedProjectListItem = ProjectListItem & {
@@ -323,6 +324,8 @@ export async function getProjectsWithSessions(
         remoteConnected: agent.connected,
         remoteRunning: agent.running,
         remoteAccount: agent.account,
+        // 'identity' = named by a fresh agent-identity binding; 'title' = relay session title.
+        remoteNameSource: agent.nameSource ?? 'title',
       });
     }
   } catch {
