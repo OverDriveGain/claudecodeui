@@ -5,14 +5,15 @@
 import fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
+import { Readable } from 'stream';
 import os from 'os';
 import mime from 'mime-types';
 
 import { projectsDb } from '../modules/database/index.js';
-import { federationToken, inboundFederationEnabled, outboundFederationEnabled, federationPeers, peerFetch } from '../services/federation.js';
+import { federationToken, inboundFederationEnabled, outboundFederationEnabled, federationPeers, peerFetch, resolveSessionPeer } from '../services/federation.js';
+import { agentHandoverService } from '../modules/providers/index.js';
 import { resolveLocalSession } from '../services/local-sessions.js';
 import { getRemoteAgentCwd, isRemoteProjectId, sessionIdFromProjectId, isAgentCaptureAllowed } from '../services/rc.service.js';
-import { getSessionEventsCached } from '../remote-control/rc-client.js';
 import { ownerForPath, readFileAsUser, existsAsUser, isDirAsUser, treeAsUser, overwriteFileAsUser, writeFileAsUser, mkdirAsUser, renameAsUser, removeAsUser } from '../services/user-fs.js';
 // MYMU: per-user visibility. These were USED below but never imported — a
 // ReferenceError on every local-project file call (this is a .js file, so tsc
@@ -320,54 +321,20 @@ async function serveFileBytes(req, res, resolved) {
 }
 
 /**
- * The set of absolute paths a session ever delivered via SendUserFile — the
- * authorization allowlist for the delivered-file endpoints. Derived from the
- * session's append-only relay history. SendUserFile accepts paths RELATIVE to
- * the agent's cwd, so `agentCwd` anchors those; without it a relative delivery
- * used to resolve against the SERVER's cwd and 404 ("file no longer on disk").
+ * Answer a delivered-file request from an agent hand-over verdict: serve the
+ * bytes inline (mime-typed, Range-capable, so images render and audio/video
+ * seek) or a JSON refusal `{ error, reason }` (403 = not handed over / not
+ * shareable, 404 = gone from disk).
  */
-function deriveDeliveredPaths(events, agentCwd) {
-    const resolveOne = (p) => (path.isAbsolute(p) ? path.resolve(p) : (agentCwd ? path.resolve(agentCwd, p) : path.resolve(p)));
-    const delivered = new Set();
-    for (const e of events || []) {
-        const content = e?.message?.content;
-        if (!Array.isArray(content)) continue;
-        for (const c of content) {
-            if (c?.type === 'tool_use' && c?.name === 'SendUserFile' && Array.isArray(c?.input?.files)) {
-                for (const f of c.input.files) if (typeof f === 'string') delivered.add(resolveOne(f));
-            }
-        }
+async function serveHandoverVerdict(req, res, verdict) {
+    if (!verdict.ok) {
+        return res.status(verdict.status).json({ error: verdict.error, reason: verdict.reason });
     }
-    return delivered;
-}
-
-/** The directory the agent works in — anchors relative delivered paths. */
-async function sessionCwdForDelivery(sessionId) {
-    const local = resolveLocalSession(sessionId);
-    if (local?.cwd) return local.cwd;
-    try { return await getRemoteAgentCwd(sessionId); } catch { return null; }
-}
-
-/**
- * Resolve a requested delivered path (absolute OR agent-cwd-relative) and check
- * it against the session's SendUserFile allowlist. Serves from the warm
- * in-memory event cache first (topUp:false — NO relay round-trip), because a
- * playing <video> fires many HTTP Range requests and re-hitting the relay on each
- * one stalls playback. On a miss we refresh once (topUp:true) to catch a
- * just-delivered file newer than the cached prefix.
- */
-async function resolveDeliveredPath(sessionId, requestedPath) {
-    const cwd = await sessionCwdForDelivery(sessionId);
-    const resolved = path.isAbsolute(requestedPath)
-        ? path.resolve(requestedPath)
-        : (cwd ? path.resolve(cwd, requestedPath) : path.resolve(requestedPath));
-    // Delivered-file tracking derives from the claude relay event stream;
-    // OpenCode/Codex/Kimi/Vibe agent sessions have none, so never hit the relay with their ids.
-    if (sessionId.startsWith('ocs_') || sessionId.startsWith('cxs_') || sessionId.startsWith('kms_') || sessionId.startsWith('vbs_')) return { delivered: false, resolved };
-    const warm = await getSessionEventsCached(sessionId, { topUp: false }).catch(() => []);
-    if (deriveDeliveredPaths(warm, cwd).has(resolved)) return { delivered: true, resolved };
-    const fresh = await getSessionEventsCached(sessionId, { topUp: true }).catch(() => []);
-    return { delivered: deriveDeliveredPaths(fresh, cwd).has(resolved), resolved };
+    // ASCII fallback + RFC 5987 UTF-8 name: a raw non-latin1 name in a header throws.
+    const name = path.basename(verdict.resolved);
+    const asciiName = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
+    res.setHeader('Content-Disposition', `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    await serveFileBytes(req, res, verdict.resolved);
 }
 
 // ── Peer-serving endpoints (this host answers for its OWN local sessions) ────
@@ -481,22 +448,12 @@ app.get('/api/federation/delivered-file', requireFederationToken, async (req, re
         const session = typeof req.query.session === 'string' ? req.query.session : '';
         const filePath = typeof req.query.path === 'string' ? req.query.path : '';
         if (!filePath) {
-            return res.status(400).json({ error: 'Invalid file path' });
+            return res.status(400).json({ error: 'Invalid file path', reason: 'missing_path' });
         }
         if (!resolveLocalSession(session)) {
-            return res.status(404).json({ error: 'Session not on this host' });
+            return res.status(404).json({ error: 'Session not on this host', reason: 'agent_not_found' });
         }
-        const { delivered, resolved } = await resolveDeliveredPath(session, filePath);
-        if (!delivered) {
-            return res.status(403).json({ error: 'This file was not delivered by the agent' });
-        }
-        try {
-            await fsPromises.access(resolved);
-        } catch {
-            return res.status(404).json({ error: 'File no longer on disk' });
-        }
-        res.setHeader('Content-Disposition', `inline; filename="${path.basename(resolved).replace(/"/g, '')}"`);
-        await serveFileBytes(req, res, resolved);
+        await serveHandoverVerdict(req, res, await agentHandoverService.resolveHandover(session, filePath));
     } catch (error) {
         console.error('Error serving federated delivered file:', error);
         if (!res.headersSent) res.status(500).json({ error: error.message });
@@ -678,64 +635,39 @@ const mymuFileContentHandler = async (req, res) => {
 };
 app.get('/api/projects/:projectId/files/content', authenticateToken, mymuFileContentHandler);
 
-// Serve a file an agent explicitly delivered via the SendUserFile tool.
+// Serve a file the agent handed over to its user, for EVERY harness (cse_/
+// session_ Claude, ocs_ OpenCode, cxs_ Codex, kms_ Kimi, vbs_ Vibe).
 //
-// The relay does NOT report a remote agent's cwd (session_context.cwd is often
-// empty), so the normal files/content endpoint — which gates on "path under the
-// project root" — can't serve these. But the agent's SendUserFile tool_use carries
-// the absolute path, and choosing to send it IS the authorization. So we serve the
-// exact bytes only when the requested absolute path actually appears in a
-// SendUserFile delivery in this session's history — the agent's own act of sending
-// is the allowlist, no cwd needed. Host-local read (co-located agents); cross-host
-// delivery is a separate, deferred concern.
+// A handed-over path may sit anywhere on disk (outside the project root), so the
+// gate is the agent's OWN act of naming it in this session: a SendUserFile
+// tool_use, or its own assistant message text (link target, file:// URL, bare
+// path). See agent-handover.service.ts for the rules and the extra scoping of
+// text hand-overs. Never authorized from user-authored text.
+//
+// Status contract: 200/206 bytes; 400 bad request; 403 {reason: not_handed_over
+// | sensitive_path | not_a_file | other_user}; 404 {reason: agent_not_found |
+// gone}; 502 peer unreachable (cross-host Claude agent).
 app.get('/api/projects/:projectId/delivered-file', authenticateToken, async (req, res) => {
     try {
         const { projectId } = req.params;
         const { path: filePath } = req.query;
         if (!filePath || typeof filePath !== 'string') {
-            return res.status(400).json({ error: 'Missing file path' });
+            return res.status(400).json({ error: 'Missing file path', reason: 'missing_path' });
         }
         if (!isRemoteProjectId(projectId)) {
-            return res.status(400).json({ error: 'Delivered files are a remote-agent feature' });
+            return res.status(400).json({ error: 'Delivered files are a remote-agent feature', reason: 'not_an_agent' });
         }
         const sessionId = sessionIdFromProjectId(projectId);
         if (!sessionId || !(await isAgentCaptureAllowed(sessionId))) {
-            return res.status(404).json({ error: 'Agent not found' });
+            return res.status(404).json({ error: 'Agent not found', reason: 'agent_not_found' });
         }
 
-        // Allowlist = every path this session ever delivered via SendUserFile.
-        // On the host that OWNS the agent this is derivable (it can read the
-        // session's relay events); a different host may not, and that's fine — a
-        // cross-host request is authorized on the owning peer instead (below).
-        // resolveDeliveredPath serves from the warm cache first so a playing
-        // video's Range requests don't each hit the relay, and anchors relative
-        // paths at the agent's cwd.
-        const { delivered: isDelivered, resolved } = await resolveDeliveredPath(sessionId, filePath);
-
-        // Serve locally when this host both authorized it (in the allowlist) and
-        // holds the bytes on disk — the same-host case.
-        if (isDelivered) {
-            const deliveredOwner = ownerForPath(resolved);
-            let onDisk = true;
-            if (deliveredOwner) {
-                onDisk = await existsAsUser(deliveredOwner, resolved);
-            } else {
-                try { await fsPromises.access(resolved); } catch { onDisk = false; }
-            }
-            if (onDisk) {
-                // Inline, mime-typed, Range-capable stream (shared with files/content)
-                // so images render and audio/video seek without a manual download.
-                res.setHeader('Content-Disposition', `inline; filename="${path.basename(resolved).replace(/"/g, '')}"`);
-                await serveFileBytes(req, res, resolved);
-                return;
-            }
-        }
-
-        // Not served locally (cross-host agent, or this host can't authorize/hold
-        // it): forward to the peer that owns the session. The peer re-derives the
-        // SendUserFile allowlist from its own relay events and streams the bytes,
-        // so authorization always happens on the host that actually delivered it.
-        if (await shouldFederateRemote(projectId)) {
+        // A Claude agent running on ANOTHER host: the peer that owns it
+        // authorizes the path from its own relay events and streams its own
+        // bytes (never serve a same-named file from this host's disk). Live
+        // harness sessions and sessions in this host's registry are local.
+        const ownedHere = agentHandoverService.isLiveHarnessSession(sessionId) || Boolean(resolveLocalSession(sessionId));
+        if (!ownedHere && (await shouldFederateRemote(projectId))) {
             const forwarded = await federateBytesResponse(
                 req,
                 res,
@@ -745,10 +677,8 @@ app.get('/api/projects/:projectId/delivered-file', authenticateToken, async (req
             if (forwarded) return;
         }
 
-        // No peer owns it: it was either never delivered or is gone from disk.
-        return res.status(isDelivered ? 404 : 403).json({
-            error: isDelivered ? 'File no longer on disk' : 'This file was not delivered by the agent',
-        });
+        const verdict = await agentHandoverService.resolveHandover(sessionId, filePath);
+        await serveHandoverVerdict(req, res, verdict);
     } catch (error) {
         console.error('Error serving delivered file:', error);
         if (!res.headersSent) res.status(500).json({ error: error.message });

@@ -2,6 +2,16 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.44] — MyMu (2026-12-24)
+
+### Features
+
+* **Every agent can hand you a file** — `GET /api/projects/:projectId/delivered-file?path=…` now works for every harness (`cse_`/`session_` Claude, `ocs_` OpenCode, `cxs_` Codex, `kms_` Kimi, `vbs_` Vibe). A path is served when the agent itself handed it over in that session: a `SendUserFile` tool_use (as before) or its own assistant message text — a Markdown link target, a `file://` URL or a bare absolute / `~/` path (relative link targets anchored at the agent's cwd). User-authored text, tool output and reasoning never authorize. Paths named only in text are scoped tighter: regular files only (symlinks judged where they land), no hidden path segment outside the agent's own cwd (`~/.ssh`, `~/.vault`, `~/.config`, `.env`, `.git` …), nothing under `/proc /sys /dev /run /etc /boot /root /var`, no key/secret file names (`*.pem`, `*.key`, `id_rsa*`, `*secret*`, `*credential*` …), and the file must live in the same linux user's territory as the agent. Refusals are JSON `{error, reason}`: 403 `not_handed_over | sensitive_path | not_a_file | other_user`, 404 `gone | agent_not_found`. A Claude agent on another host is answered by the peer that owns it.
+
+### Bug Fixes
+
+* **delivered-file no longer 500s** — the cross-host fallback called `resolveSessionPeer` and `Readable` without importing them, so any request this host could not serve locally answered 500 `resolveSessionPeer is not defined` (every Codex/OpenCode/Kimi/Vibe request, and every cross-host Claude one). Content-Disposition now carries an RFC 5987 UTF-8 filename (a non-latin1 name used to throw).
+
 ## [1.37.43] — MyMu (2026-12-21)
 
 ### Security

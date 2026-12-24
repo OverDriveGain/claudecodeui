@@ -14,3 +14,6 @@ export { remoteSessionClearService } from './services/remote-session-clear.servi
 
 // remoteSessionTypedInputService: used by rc-channel to type a live agent's prompts into its terminal (human origin).
 export { remoteSessionTypedInputService } from './services/remote-session-typed-input.service.js';
+
+// agentHandoverService: used by server/routes/remote-files.js to authorize delivered-file reads (SendUserFile + agent-named paths).
+export { agentHandoverService } from './services/agent-handover.service.js';
