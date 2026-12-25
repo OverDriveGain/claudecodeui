@@ -2,6 +2,21 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.45] — MyMu (2026-12-25)
+
+### Features
+
+* **Web UI: live agents work like they do in the app** — the web resolved every live agent as a Claude session (the project list reports them all as `provider: claude`), so an OpenCode, Codex, Kimi or Vibe agent opened with Claude's logo, Claude's model list and Claude's API paths. The harness now comes from the session-id prefix (`cse_`/`session_` Claude, `ocs_` OpenCode, `cxs_` Codex, `kms_` Kimi, `vbs_` Vibe) everywhere a session is opened: sidebar, search, direct URL, notification.
+* **Web UI: model picker for live agents** — shows the model the agent actually runs, lists that agent's own models, and switches it. The pick is applied at once (optimistic, rolled back with the server's reason on failure) and re-read when the turn ends. The user's local default model is never sent to a live agent, and the reasoning section is hidden for Claude relay agents (they ignore it).
+* **Per-agent model catalog** — `GET /api/providers/:provider/models?sessionId=…` answers with what THAT live agent's own server offers (OpenCode `/config/providers`, Codex `model/list`, Kimi, Vibe) with each model's efforts. The host catalog was a different list: an agent logged in to DeepSeek offered models the host had never seen, and a host-only model would fail the agent's turn. Without `sessionId`, for local sessions and when the agent can't answer, the provider catalog is returned as before.
+* **Web UI: `/clear` and `/compact` for live agents** — offered in the slash menu and sent to the agent instead of being run locally; the "Conversation cleared" / "Model set to …" notices the server emits are now rendered.
+* **Web UI: files an agent hands over** — a file link in a live agent's chat outside its project root (a report in `/tmp`, an export elsewhere) answered 403 in the editor. Text files, images/PDF/media and downloads now fall back to the delivered-file endpoint, binary files get a Download button, and a refusal shows the server's reason.
+
+### Bug Fixes
+
+* **Slash menu ran the wrong command on a fast Enter** — typing `/clear` and Enter quickly executed the previously highlighted entry (`/help`); the command is now resolved from what was typed.
+* **Answered questions showed "Skipped"** — a live agent's AskUserQuestion answer lives in the tool result, not the tool input; the card now reads it from there and shows "Waiting for your answer" while it is open.
+
 ## [1.37.44] — MyMu (2026-12-24)
 
 ### Features

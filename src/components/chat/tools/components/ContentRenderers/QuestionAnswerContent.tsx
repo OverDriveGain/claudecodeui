@@ -4,13 +4,62 @@ import type { Question } from '../../../types/types';
 interface QuestionAnswerContentProps {
   questions: Question[];
   answers: Record<string, string>;
+  /** The tool has no result yet: the question is still open, not skipped. */
+  pending?: boolean;
   className?: string;
 }
+
+/**
+ * MYMU: reads the answers out of an AskUserQuestion tool RESULT. Sessions this
+ * server runs record them in the tool input, but a live agent's transcript only
+ * carries the CLI's result sentence (`..."Question?"="Answer"...`), so without
+ * this every answered question rendered as "Skipped".
+ */
+export const parseQuestionAnswersFromResult = (
+  result: unknown,
+  questions: unknown,
+): Record<string, string> => {
+  const content = result && typeof result === 'object' ? (result as { content?: unknown }).content : result;
+  const text = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((part) => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+        ? (part as { text: string }).text
+        : typeof part === 'string' ? part : '')).join('\n')
+      : '';
+  if (!text || !Array.isArray(questions)) {
+    return {};
+  }
+
+  const answers: Record<string, string> = {};
+  for (const entry of questions) {
+    const question = entry && typeof entry === 'object' ? (entry as { question?: unknown }).question : null;
+    if (typeof question !== 'string' || !question) {
+      continue;
+    }
+    // Anchor on the question text itself: answers may contain quotes or commas.
+    const marker = `"${question}"="`;
+    const start = text.indexOf(marker);
+    if (start < 0) {
+      continue;
+    }
+    const rest = text.slice(start + marker.length);
+    // The answer ends at the quote that closes the pair: before the next
+    // `, "` pair, the trailing sentence, or the end of the text.
+    const end = rest.search(/"(?:,\s*"|\.(?:\s|$)|\s*$)/);
+    const answer = (end >= 0 ? rest.slice(0, end) : rest.replace(/"\s*$/, '')).trim();
+    if (answer) {
+      answers[question] = answer;
+    }
+  }
+  return answers;
+};
 
 // Exception to the stateless ContentRenderer pattern: multi-question navigation requires local state.
 export const QuestionAnswerContent: React.FC<QuestionAnswerContentProps> = ({
   questions,
   answers,
+  pending = false,
   className = '',
 }) => {
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
@@ -195,7 +244,7 @@ export const QuestionAnswerContent: React.FC<QuestionAnswerContentProps> = ({
 
       {!hasAnyAnswer && total === 1 && (
         <div className="text-[11px] italic text-gray-400 dark:text-gray-500">
-          Skipped
+          {pending ? 'Waiting for your answer' : 'Skipped'}
         </div>
       )}
     </div>

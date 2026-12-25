@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 
 import type { LLMProvider, Project, ProjectSession } from '../../../types/app';
+import { resolveSessionProvider } from '../../../utils/liveAgents';
 import type { ProjectSortOrder, SettingsProject, SessionViewModel, SessionWithProvider } from '../types/types';
 
 export const formatCompactAge = (
@@ -78,12 +79,8 @@ const getUpdatedTimestamp = (session: SessionWithProvider): string => {
   return String(session.lastActivity || '');
 };
 
-const getSessionProvider = (session: ProjectSession): LLMProvider => {
-  const provider = session.__provider ?? session.provider;
-  return typeof provider === 'string' && provider.trim()
-    ? provider as LLMProvider
-    : 'claude';
-};
+// MYMU: a live agent's harness comes from its id prefix (the payload says `claude`).
+const getSessionProvider = (session: ProjectSession): LLMProvider => resolveSessionProvider(session);
 
 export const getSessionDate = (session: SessionWithProvider): Date => {
   return new Date(getUpdatedTimestamp(session) || getCreatedTimestamp(session) || 0);

@@ -51,6 +51,7 @@ const menuBaseStyle: CSSProperties = {
 
 const namespaceLabels: Record<string, string> = {
   frequent: 'Frequently Used',
+  agent: 'Agent Commands',
   builtin: 'Built-in Commands',
   skill: 'Skills',
   project: 'Project Commands',
@@ -215,8 +216,8 @@ export default function CommandMenu({
   }
 
   const preferredOrder = hasFrequentCommands
-    ? ['frequent', 'builtin', 'skill', 'project', 'user', 'other']
-    : ['builtin', 'skill', 'project', 'user', 'other'];
+    ? ['frequent', 'agent', 'builtin', 'skill', 'project', 'user', 'other']
+    : ['agent', 'builtin', 'skill', 'project', 'user', 'other'];
   const extraNamespaces = Object.keys(groupedCommands).filter((namespace) => !preferredOrder.includes(namespace));
   const orderedNamespaces = [...preferredOrder, ...extraNamespaces].filter((namespace) => groupedCommands[namespace]);
   const renderInPortal = (node: ReactElement) =>

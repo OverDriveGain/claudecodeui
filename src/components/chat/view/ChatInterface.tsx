@@ -11,6 +11,7 @@ import { useChatSessionState } from '../hooks/useChatSessionState';
 import { useChatRealtimeHandlers } from '../hooks/useChatRealtimeHandlers';
 import { useChatComposerState } from '../hooks/useChatComposerState';
 import { useSessionStore } from '../../../stores/useSessionStore';
+import { providerDisplayName } from '../../../utils/liveAgents';
 
 import ChatMessagesPane from './subcomponents/ChatMessagesPane';
 import ChatComposer from './subcomponents/ChatComposer';
@@ -87,6 +88,8 @@ function ChatInterface({
     selectProviderModel,
     selectProviderEffort,
     resolvePermissionModeForProvider,
+    isLiveAgentSession,
+    refreshSessionSelection,
   } = useChatProviderState({
     selectedSession,
     selectedProject,
@@ -299,30 +302,45 @@ function ChatInterface({
       await selectProviderModel(provider, model, currentSessionId || selectedSession?.id || null);
     } catch (error) {
       console.error('Error changing the active session model:', error);
+      // MYMU: a refused switch (blocked model, agent offline, not this user's
+      // agent) must be visible — the picker would otherwise look like it worked.
+      addMessage({
+        type: 'error',
+        content: `Couldn’t switch the model: ${error instanceof Error ? error.message : String(error)}`,
+        timestamp: new Date(),
+      });
     }
-  }, [currentSessionId, provider, selectProviderModel, selectedSession?.id]);
+  }, [addMessage, currentSessionId, provider, selectProviderModel, selectedSession?.id]);
 
   const handleSelectComposerEffort = useCallback(async (effort: string) => {
     try {
       await selectProviderEffort(provider, effort, currentSessionId || selectedSession?.id || null);
     } catch (error) {
       console.error('Error changing the active session reasoning effort:', error);
+      addMessage({
+        type: 'error',
+        content: `Couldn’t change the reasoning effort: ${error instanceof Error ? error.message : String(error)}`,
+        timestamp: new Date(),
+      });
     }
-  }, [currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
+  }, [addMessage, currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
+
+  // MYMU: a live agent reports the model it really ran with once a turn ends
+  // (a pick is only "pending" until then) — re-read it so the picker shows truth.
+  const wasProcessingRef = useRef(false);
+  useEffect(() => {
+    if (wasProcessingRef.current && !isProcessing && isLiveAgentSession) {
+      refreshSessionSelection();
+    }
+    wasProcessingRef.current = isProcessing;
+  }, [isLiveAgentSession, isProcessing, refreshSessionSelection]);
 
   // Mirrors ChatComposer's own visibility check so the message pane can
   // reserve enough bottom space to keep the floating status tab from
   // overlapping the last message.
   const hasActivityIndicator = Boolean(sessionActivity && pendingPermissionRequests.length === 0);
 
-  const selectedProviderLabel =
-    provider === 'cursor'
-      ? t('messageTypes.cursor')
-      : provider === 'codex'
-        ? t('messageTypes.codex')
-        : provider === 'opencode'
-            ? t('messageTypes.opencode', { defaultValue: 'OpenCode' })
-          : t('messageTypes.claude');
+  const selectedProviderLabel = t(`messageTypes.${provider}`, { defaultValue: providerDisplayName(provider) });
 
   if (!selectedProject) {
     return (

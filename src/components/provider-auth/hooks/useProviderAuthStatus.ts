@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
-import type { LLMProvider } from '../../../types/app';
+import type { CliProvider } from '../../../types/app';
 import {
   CLI_PROVIDERS,
   PROVIDER_AUTH_STATUS_ENDPOINTS,
@@ -52,7 +52,7 @@ export function useProviderAuthStatus(
     createInitialProviderAuthStatusMap(initialLoading)
   ));
 
-  const setProviderLoading = useCallback((provider: LLMProvider) => {
+  const setProviderLoading = useCallback((provider: CliProvider) => {
     setProviderAuthStatus((previous) => ({
       ...previous,
       [provider]: {
@@ -63,14 +63,14 @@ export function useProviderAuthStatus(
     }));
   }, []);
 
-  const setProviderStatus = useCallback((provider: LLMProvider, status: ProviderAuthStatus) => {
+  const setProviderStatus = useCallback((provider: CliProvider, status: ProviderAuthStatus) => {
     setProviderAuthStatus((previous) => ({
       ...previous,
       [provider]: status,
     }));
   }, []);
 
-  const checkProviderAuthStatus = useCallback(async (provider: LLMProvider): Promise<ProviderAuthStatus> => {
+  const checkProviderAuthStatus = useCallback(async (provider: CliProvider): Promise<ProviderAuthStatus> => {
     setProviderLoading(provider);
 
     try {
@@ -106,7 +106,7 @@ export function useProviderAuthStatus(
     }
   }, [setProviderLoading, setProviderStatus]);
 
-  const refreshProviderAuthStatuses = useCallback(async (providers: LLMProvider[] = CLI_PROVIDERS) => {
+  const refreshProviderAuthStatuses = useCallback(async (providers: CliProvider[] = CLI_PROVIDERS) => {
     await Promise.all(providers.map((provider) => checkProviderAuthStatus(provider)));
   }, [checkProviderAuthStatus]);
 

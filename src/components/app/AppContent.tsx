@@ -13,6 +13,7 @@ import { useSessionProtection } from '../../hooks/useSessionProtection';
 import { useProjectsState } from '../../hooks/useProjectsState';
 import { useQueuedMessageAutoSend } from '../../hooks/useQueuedMessageAutoSend';
 import { api } from '../../utils/api';
+import { isLiveHarnessProvider } from '../../utils/liveAgents';
 
 type RunningSessionApiItem = {
   sessionId?: unknown;
@@ -157,7 +158,8 @@ function AppContentInner() {
         return;
       }
 
-      if (typeof message.provider === 'string' && message.provider.trim()) {
+      // A live-only harness (kimi/vibe) is never the provider for new local chats.
+      if (typeof message.provider === 'string' && message.provider.trim() && !isLiveHarnessProvider(message.provider)) {
         localStorage.setItem('selected-provider', message.provider);
       }
 

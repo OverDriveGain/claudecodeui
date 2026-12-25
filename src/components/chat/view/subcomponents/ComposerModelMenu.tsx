@@ -62,7 +62,10 @@ export default function ComposerModelMenu({
     () => modelOptions.find((option) => option.value === model) ?? null,
     [model, modelOptions],
   );
-  const modelLabel = selectedModelOption?.label || model;
+  // `default` with no catalog entry = a live agent that has not reported its
+  // model yet: say so instead of printing the raw sentinel.
+  const modelLabel = selectedModelOption?.label
+    || (model === 'default' ? t('composer.agentModel', { defaultValue: 'Agent’s model' }) : model);
 
   const hasEffortSection = resolvedEffortOptions.length > 0;
   const hasModelSection = modelOptions.length > 0 || modelsLoading;

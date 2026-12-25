@@ -156,6 +156,24 @@ export const authenticatedFetch = (url, options = {}, host = null) => {
 const byProject = (projectId) => hostForProject(projectId);
 const bySession = (sessionId) => hostForSession(sessionId);
 
+// MYMU (FORK.md F4): a live agent's file-tree only serves its project root. A
+// file the agent named in chat or sent with SendUserFile can sit anywhere it
+// may hand over (reports in /tmp, exports in another folder), and the
+// delivered-file endpoint is what serves those — so a refused/missing file-tree
+// read for an agent project is retried there. Its refusal carries the readable
+// reason ("not handed over", "sensitive path"), which callers show as-is.
+const isAgentProjectId = (projectId) => typeof projectId === 'string' && projectId.startsWith('remote:');
+
+const fetchHandedOverFile = (projectId, filePath, options = {}) =>
+  authenticatedFetch(
+    `/api/projects/${encodeURIComponent(projectId)}/delivered-file?path=${encodeURIComponent(filePath)}`,
+    options,
+    byProject(projectId),
+  );
+
+const needsHandoverFallback = (projectId, response) =>
+  !response.ok && isAgentProjectId(projectId) && (response.status === 403 || response.status === 404);
+
 // API endpoints
 export const api = {
   // Auth endpoints (no token required)
@@ -315,10 +333,32 @@ export const api = {
     authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/toggle-star`, {
       method: 'POST',
     }),
-  readFile: (projectId, filePath) =>
-    authenticatedFetch(`/api/file-tree/projects/${projectId}/file?filePath=${encodeURIComponent(filePath)}`, {}, byProject(projectId)),
-  readFileBlob: (projectId, filePath) =>
-    authenticatedFetch(`/api/file-tree/projects/${projectId}/files/content?path=${encodeURIComponent(filePath)}`, {}, byProject(projectId)),
+  readFile: async (projectId, filePath) => {
+    const response = await authenticatedFetch(`/api/file-tree/projects/${projectId}/file?filePath=${encodeURIComponent(filePath)}`, {}, byProject(projectId));
+    if (!needsHandoverFallback(projectId, response)) {
+      return response;
+    }
+    const handedOver = await fetchHandedOverFile(projectId, filePath);
+    if (!handedOver.ok) {
+      return handedOver;
+    }
+    // Same JSON shape the file-tree read answers with.
+    return new Response(JSON.stringify({ content: await handedOver.text(), path: filePath }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  },
+  /**
+   * @param {string} projectId
+   * @param {string} filePath
+   * @param {RequestInit} [options]
+   */
+  readFileBlob: async (projectId, filePath, options = {}) => {
+    const response = await authenticatedFetch(`/api/file-tree/projects/${projectId}/files/content?path=${encodeURIComponent(filePath)}`, options, byProject(projectId));
+    return needsHandoverFallback(projectId, response)
+      ? fetchHandedOverFile(projectId, filePath, options)
+      : response;
+  },
   saveFile: (projectId, filePath, content) =>
     authenticatedFetch(`/api/file-tree/projects/${projectId}/file`, {
       method: 'PUT',

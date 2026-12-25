@@ -562,6 +562,7 @@ export function useChatComposerState({
   } = useSlashCommands({
     selectedProject,
     provider,
+    sessionId: selectedSession?.id || currentSessionId || null,
     input,
     setInput,
     textareaRef,
@@ -891,7 +892,8 @@ export function useChatComposerState({
                 metadata: { type: 'builtin' },
               } as SlashCommand)
             : undefined);
-        if (matchedCommand && matchedCommand.type !== 'skill') {
+        // Skills and a live agent's own commands are sent as the message itself.
+        if (matchedCommand && matchedCommand.type !== 'skill' && matchedCommand.type !== 'agent') {
           executeCommand(matchedCommand, isHelpAlias ? '/help' : commandInput);
           setInput('');
           inputValueRef.current = '';

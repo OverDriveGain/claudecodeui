@@ -207,6 +207,26 @@ LAST and unconditionally: it overrides the allow-list, the path rule, and
   editor, same reasoning as F8. Distinct from the `user_hidden_agents` table,
   which is a self-service DISPLAY preference the user can undo.
 
+### F11 — Web UI parity for live agents (added 2026-12-25, shipped in 1.37.45)
+The web chat treats a live agent as what it is, not as a Claude session.
+- **MyMu-owned** (merge-clean): `src/utils/liveAgents.ts` (session-id prefix →
+  harness; the single place the web decides a session's provider).
+- **Marked touchpoints / edited upstream files**: `src/types/app.ts`
+  (`LLMProvider` = `CliProvider` + `kimi`/`vibe`; settings, MCP, skills, auth
+  and onboarding stay on `CliProvider`), `useChatProviderState.ts` (live-agent
+  model/effort rules, per-agent catalog, optimistic pick),
+  `useProjectsState.ts`, sidebar utils/`Sidebar.tsx`/`AgentsList.tsx`,
+  `useSlashCommands.ts` + `useChatComposerState.ts` + `CommandMenu.tsx` (agent
+  commands, typed-token resolve), `useSessionStore.ts` + `useChatMessages.ts`
+  (`system` notices), `QuestionAnswerContent.tsx` + `ToolRenderer.tsx`
+  (answers from the tool result), `src/utils/api.js` + code-editor
+  document/media/binary views (delivered-file fallback, Download).
+- **Server**: `provider-models.service.ts` `getSessionProviderModels` +
+  `/:provider/models?sessionId=`; `listOcModels` (oc-client), `listCxModels`
+  (cx-client); `live-harness.service.ts` `getModels(harness, sessionId)`.
+- **Rule**: `/api/projects` keeps reporting live-agent rows as
+  `provider: claude` (the app relies on it); clients resolve by id prefix.
+
 ## Conversation send/receive: what we touch (and nothing else)
 1. Relay detour in the chat gateway for `cse_` sessions (F1).
 2. Transcript normalizer merge in `claude-sessions.provider.ts` (injected/

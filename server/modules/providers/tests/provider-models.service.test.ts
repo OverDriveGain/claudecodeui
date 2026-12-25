@@ -105,7 +105,9 @@ const createTestService = (options: {
   activeModel?: (provider: LLMProvider, sessionId?: string) => string;
   onCatalogRead?: (provider: LLMProvider) => void;
   remote?: ReturnType<typeof createRemoteStub>['remote'];
-  live?: ReturnType<typeof createLiveStub>['live'];
+  live?: ReturnType<typeof createLiveStub>['live'] & {
+    listModels?: (sessionId: string) => Promise<Array<{ value: string; label: string; efforts: string[]; defaultEffort: string | null }> | null>;
+  };
 } = {}) => {
   const catalog = options.catalog ?? createCatalogStore();
   const sessions = options.sessions ?? createSessionStore();
@@ -551,4 +553,50 @@ test('C: a pick on a live OpenCode/Codex agent is held for its next turn', async
     (error) => error instanceof AppError && error.statusCode === 403,
   );
   assert.equal(hidden.held.length, 0);
+});
+
+test('C: a live OpenCode/Codex agent lists its own models; everything else the provider catalog', async () => {
+  const agentModels = [
+    { value: 'deepseek/deepseek-v4-pro', label: 'DeepSeek V4 Pro · DeepSeek', efforts: ['low', 'high'], defaultEffort: null },
+    { value: 'fokus/qwen3.8', label: 'Qwen · FOKUS', efforts: [], defaultEffort: null },
+  ];
+  const live = { ...createLiveStub().live, listModels: async () => agentModels };
+  const { service } = createTestService({ remote: createRemoteStub().remote, live });
+
+  assert.deepEqual(await service.getSessionProviderModels('opencode', 'ocs_env-ds_ses_abc'), {
+    OPTIONS: [
+      {
+        value: 'deepseek/deepseek-v4-pro', label: 'DeepSeek V4 Pro · DeepSeek', isCustom: false,
+        effort: { values: [{ value: 'low' }, { value: 'high' }] },
+      },
+      { value: 'fokus/qwen3.8', label: 'Qwen · FOKUS', isCustom: false },
+    ],
+    DEFAULT: '',
+  });
+
+  // Not this provider's agent, a local session, a relay agent: the provider catalog.
+  const hostCatalog = await service.getProviderModels('opencode');
+  assert.deepEqual(await service.getSessionProviderModels('opencode', 'cxs_env-codex_0199'), hostCatalog);
+  assert.deepEqual(await service.getSessionProviderModels('opencode', 'local-session-1'), hostCatalog);
+  assert.deepEqual(
+    await service.getSessionProviderModels('claude', 'cse_01abc'),
+    await service.getProviderModels('claude'),
+  );
+
+  // An agent that can't answer (offline) falls back instead of an empty picker.
+  const offline = createTestService({
+    remote: createRemoteStub().remote,
+    live: { ...createLiveStub().live, listModels: async () => { throw new Error('ECONNREFUSED'); } },
+  });
+  assert.deepEqual(
+    await offline.service.getSessionProviderModels('codex', 'cxs_env-codex_0199'),
+    await offline.service.getProviderModels('codex'),
+  );
+
+  // A hidden agent's catalog is not readable.
+  const hidden = createTestService({ remote: createRemoteStub({ allowed: false }).remote, live });
+  await assert.rejects(
+    hidden.service.getSessionProviderModels('opencode', 'ocs_env-ds_ses_abc'),
+    /not available on your account/,
+  );
 });

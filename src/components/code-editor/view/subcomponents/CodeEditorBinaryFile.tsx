@@ -1,3 +1,7 @@
+import { useCallback, useState } from 'react';
+
+import { api } from '../../../../utils/api';
+import { errorText, readErrorResponse } from '../../../../utils/readError';
 import type { CodeEditorFile } from '../../types/types';
 
 type CodeEditorBinaryFileProps = {
@@ -19,6 +23,39 @@ export default function CodeEditorBinaryFile({
   title,
   message,
 }: CodeEditorBinaryFileProps) {
+  // MYMU: a binary file can't be shown, but it can always be taken — this is
+  // how a spreadsheet/archive an agent produced reaches the user on the web.
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const projectId = file.projectId;
+
+  const handleDownload = useCallback(async () => {
+    if (!projectId) {
+      return;
+    }
+    setDownloading(true);
+    setDownloadError(null);
+    try {
+      const response = await api.readFileBlob(projectId, file.path);
+      if (!response.ok) {
+        setDownloadError(await readErrorResponse(response, `Couldn’t fetch the file (HTTP ${response.status}).`));
+        return;
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = file.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setDownloadError(errorText(error, 'Download failed'));
+    } finally {
+      setDownloading(false);
+    }
+  }, [file.name, file.path, projectId]);
+
   const binaryContent = (
     <div className="flex h-full w-full flex-col items-center justify-center bg-background p-8 text-muted-foreground">
       <div className="flex max-w-md flex-col items-center gap-4 text-center">
@@ -31,12 +68,30 @@ export default function CodeEditorBinaryFile({
           <h3 className="mb-2 text-lg font-medium text-foreground">{title}</h3>
           <p className="text-sm text-muted-foreground">{message}</p>
         </div>
-        <button
-          onClick={onClose}
-          className="mt-4 rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground transition-colors hover:bg-primary/90"
-        >
-          Close
-        </button>
+        {downloadError && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">{downloadError}</p>
+        )}
+        <div className="mt-4 flex items-center gap-2">
+          {projectId && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={downloading}
+              className="rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-60"
+            >
+              {downloading ? 'Downloading…' : 'Download'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className={projectId
+              ? 'rounded-md border border-border px-4 py-2 text-sm text-foreground transition-colors hover:bg-muted'
+              : 'rounded-md bg-primary px-4 py-2 text-sm text-primary-foreground transition-colors hover:bg-primary/90'}
+          >
+            Close
+          </button>
+        </div>
       </div>
     </div>
   );

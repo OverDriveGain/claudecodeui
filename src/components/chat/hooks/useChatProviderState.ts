@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
 import type { PendingPermissionRequest, PermissionMode } from '../types/types';
+import { isLiveAgentSessionId, isLiveHarnessProvider, sessionAcceptsEffort } from '../../../utils/liveAgents';
 import type {
   ProjectSession,
+  CliProvider,
   LLMProvider,
   Project,
   CustomProviderModelInput,
@@ -22,14 +24,25 @@ const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
   cursor: 'gpt-5.3-codex',
   codex: 'gpt-5.4',
   opencode: 'anthropic/claude-sonnet-4-5',
+  // Live-only harnesses: the agent's own model stands until the user picks one.
+  kimi: 'default',
+  vibe: 'default',
 };
 
-const PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode'];
+/** Providers this host runs itself; live-only harnesses (kimi/vibe) are never a local default. */
+const PROVIDERS: CliProvider[] = ['claude', 'cursor', 'codex', 'opencode'];
+
+/**
+ * What a live agent's composer shows and sends until the agent reports its
+ * model: `default` means "leave the agent's own setting alone" server-side, so
+ * a send can never push this user's local-chat default onto someone's agent.
+ */
+const LIVE_AGENT_UNSET_MODEL = 'default';
 
 const readStoredProvider = (): LLMProvider => {
   const storedProvider = localStorage.getItem('selected-provider');
-  return PROVIDERS.includes(storedProvider as LLMProvider)
-    ? storedProvider as LLMProvider
+  return PROVIDERS.includes(storedProvider as CliProvider)
+    ? storedProvider as CliProvider
     : 'claude';
 };
 
@@ -44,6 +57,9 @@ const FALLBACK_PERMISSION_MODES: Record<LLMProvider, PermissionMode[]> = {
   cursor: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
   codex: ['default', 'acceptEdits', 'bypassPermissions'],
   opencode: ['default', 'acceptEdits', 'bypassPermissions', 'plan'],
+  // Live-only harnesses own their permission posture (launch config).
+  kimi: ['default'],
+  vibe: ['default'],
 };
 
 type ProviderCapabilities = {
@@ -90,6 +106,9 @@ type ProviderModelMutationApiResponse = {
 
 type SessionSelectionApiResponse = {
   success?: boolean;
+  error?: {
+    message?: string;
+  };
   data?: {
     provider?: LLMProvider;
     sessionId?: string | null;
@@ -100,7 +119,7 @@ type SessionSelectionApiResponse = {
      * means the backend had nothing recorded and returned the catalog default,
      * which the composer replaces with the user's per-provider selection.
      */
-    source?: 'session' | 'provider' | 'default';
+    source?: 'session' | 'provider' | 'default' | 'agent' | 'pending' | 'unknown';
   };
 };
 
@@ -178,8 +197,11 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
       return;
     }
 
-    setOpenCodeModel(model);
-    localStorage.setItem('opencode-model', model);
+    if (targetProvider === 'opencode') {
+      setOpenCodeModel(model);
+      localStorage.setItem('opencode-model', model);
+    }
+    // kimi/vibe keep no local default: their models belong to each agent.
   }, []);
 
   const setStoredProviderEffort = useCallback((targetProvider: LLMProvider, effort: string) => {
@@ -366,6 +388,8 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     cursor: cursorModel,
     codex: codexModel,
     opencode: opencodeModel,
+    kimi: FALLBACK_DEFAULT_MODEL.kimi,
+    vibe: FALLBACK_DEFAULT_MODEL.vibe,
   }), [claudeModel, cursorModel, codexModel, opencodeModel]);
 
   useEffect(() => {
@@ -463,7 +487,18 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     }
 
     setProvider(selectedSession.__provider);
-    localStorage.setItem('selected-provider', selectedSession.__provider);
+    // Opening someone's live agent is not a choice of provider for new chats.
+    if (!isLiveAgentSessionId(selectedSession.id) && !isLiveHarnessProvider(selectedSession.__provider)) {
+      localStorage.setItem('selected-provider', selectedSession.__provider);
+    }
+  }, [provider, selectedSession]);
+
+  // A live-only harness cannot start a local chat: leaving its agent for a
+  // blank composer falls back to the user's own provider choice.
+  useEffect(() => {
+    if (!selectedSession && isLiveHarnessProvider(provider)) {
+      setProvider(readStoredProvider());
+    }
   }, [provider, selectedSession]);
 
   // Permission prompts belong to a session, not to the transient provider
@@ -526,6 +561,58 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     ? sessionSelection
     : null;
   const sessionModel = activeSessionSelection?.model ?? null;
+  /** The open session is a running agent: its own machine owns model and effort. */
+  const isLiveAgentSession = isLiveAgentSessionId(selectedSessionId);
+  const [sessionSelectionRefreshToken, setSessionSelectionRefreshToken] = useState(0);
+
+  /** Re-reads what the open session runs on (a live agent reports its model after each turn). */
+  const refreshSessionSelection = useCallback(() => {
+    setSessionSelectionRefreshToken((token) => token + 1);
+  }, []);
+
+  // MYMU: a live agent's models belong to the agent's own server (its login
+  // decides them), so the picker reads the catalog for the OPEN agent instead of
+  // this host's per-provider one. Kept apart from `providerModelCatalog` so an
+  // agent's list never rewrites the user's local-chat default.
+  const [agentModelCatalog, setAgentModelCatalog] = useState<{
+    sessionKey: string;
+    models: ProviderModelsDefinition;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!selectedSessionId || !isLiveAgentSession) {
+      setAgentModelCatalog(null);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const targetProvider = selectedSessionProvider;
+    const targetSessionKey = getSessionSelectionKey(targetProvider, selectedSessionId);
+    const loadAgentModels = async () => {
+      try {
+        const response = await authenticatedFetch(
+          `/api/providers/${targetProvider}/models?sessionId=${encodeURIComponent(selectedSessionId)}`,
+        );
+        const body = (await response.json()) as ProviderModelsApiResponse;
+        if (cancelled || !body.success || !body.data?.models) {
+          return;
+        }
+        setAgentModelCatalog({ sessionKey: targetSessionKey, models: body.data.models });
+      } catch (error) {
+        console.error('Error loading the agent model list:', error);
+      }
+    };
+
+    void loadAgentModels();
+    return () => {
+      cancelled = true;
+    };
+  }, [isLiveAgentSession, selectedSessionId, selectedSessionProvider]);
+
+  /** The open live agent's own catalog, once loaded for exactly this session. */
+  const activeAgentModels = isLiveAgentSession && agentModelCatalog && agentModelCatalog.sessionKey === selectedSessionKey
+    ? agentModelCatalog.models
+    : null;
 
   useEffect(() => {
     const requestId = sessionSelectionLoadRequestIdRef.current + 1;
@@ -559,7 +646,11 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
         setSessionSelection({
           provider: targetProvider,
           sessionId: selectedSessionId,
-          model: body.success && resolvedModel && body.data?.source !== 'default' ? resolvedModel : null,
+          // `default` = nothing recorded, `unknown` = a live agent that has not
+          // reported a model yet; neither is a real answer for this session.
+          model: body.success && resolvedModel && body.data?.source !== 'default' && body.data?.source !== 'unknown'
+            ? resolvedModel
+            : null,
           effort: body.success ? resolvedEffort : null,
         });
       } catch (error) {
@@ -583,7 +674,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     return () => {
       cancelled = true;
     };
-  }, [selectedSessionId, selectedSessionProvider]);
+  }, [selectedSessionId, selectedSessionProvider, sessionSelectionRefreshToken]);
 
   /**
    * Applies a model choice.
@@ -597,9 +688,14 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     model: string,
     sessionId?: string | null,
   ) => {
-    setStoredProviderModel(targetProvider, model);
-
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    // A pick on a live agent switches THAT agent; it is not this user's
+    // default for new local chats.
+    const isLiveAgentPick = isLiveAgentSessionId(normalizedSessionId);
+    if (!isLiveAgentPick) {
+      setStoredProviderModel(targetProvider, model);
+    }
+
     if (!normalizedSessionId) {
       return { scope: 'default' as const, model };
     }
@@ -610,25 +706,60 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     const mutationId = sessionModelMutationIdRef.current + 1;
     sessionModelMutationIdRef.current = mutationId;
     const targetSessionKey = getSessionSelectionKey(targetProvider, normalizedSessionId);
-
-    const response = await authenticatedFetch(
-      `/api/providers/${targetProvider}/sessions/${encodeURIComponent(normalizedSessionId)}/active-model`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ model }),
-      },
+    const isCurrentMutation = () => (
+      sessionModelMutationIdRef.current === mutationId
+      && selectedSessionKeyRef.current === targetSessionKey
     );
 
-    const body = (await response.json()) as SessionSelectionApiResponse;
+    // Show the pick at once: switching a live agent waits for the agent to
+    // acknowledge (seconds), and a picker that sits unchanged reads as broken.
+    // A refused switch restores what was shown before.
+    let previousModel: string | null = null;
+    if (isCurrentMutation()) {
+      setSessionSelection((current) => {
+        const sameSession = current?.provider === targetProvider && current.sessionId === normalizedSessionId;
+        previousModel = sameSession ? current.model : null;
+        return {
+          provider: targetProvider,
+          sessionId: normalizedSessionId,
+          model,
+          effort: sameSession ? current.effort : null,
+        };
+      });
+    }
+    const restorePreviousModel = () => {
+      if (!isCurrentMutation()) {
+        return;
+      }
+      setSessionSelection((current) => (
+        current?.provider === targetProvider && current.sessionId === normalizedSessionId && current.model === model
+          ? { ...current, model: previousModel }
+          : current
+      ));
+    };
+
+    let response: Response;
+    let body: SessionSelectionApiResponse;
+    try {
+      response = await authenticatedFetch(
+        `/api/providers/${targetProvider}/sessions/${encodeURIComponent(normalizedSessionId)}/active-model`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ model }),
+        },
+      );
+      body = (await response.json().catch(() => ({}))) as SessionSelectionApiResponse;
+    } catch (error) {
+      restorePreviousModel();
+      throw error;
+    }
     if (!response.ok || !body.success) {
-      throw new Error('Unable to change the active model for this session.');
+      restorePreviousModel();
+      throw new Error(body.error?.message || 'Unable to change the active model for this session.');
     }
 
     const storedModel = body.data?.model?.trim() || model;
-    if (
-      sessionModelMutationIdRef.current === mutationId
-      && selectedSessionKeyRef.current === targetSessionKey
-    ) {
+    if (isCurrentMutation()) {
       setSessionSelection((current) => ({
         provider: targetProvider,
         sessionId: normalizedSessionId,
@@ -651,9 +782,11 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     effort: string,
     sessionId?: string | null,
   ) => {
-    setStoredProviderEffort(targetProvider, effort);
-
     const normalizedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    if (!isLiveAgentSessionId(normalizedSessionId)) {
+      setStoredProviderEffort(targetProvider, effort);
+    }
+
     if (!normalizedSessionId) {
       return { scope: 'default' as const, effort };
     }
@@ -682,9 +815,9 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
           body: JSON.stringify({ effort }),
         },
       );
-      const body = (await response.json()) as SessionSelectionApiResponse;
+      const body = (await response.json().catch(() => ({}))) as SessionSelectionApiResponse;
       if (!response.ok || !body.success) {
-        throw new Error('Unable to change the reasoning effort for this session.');
+        throw new Error(body.error?.message || 'Unable to change the reasoning effort for this session.');
       }
 
       const storedEffort = body.data?.effort?.trim() || effort;
@@ -722,11 +855,37 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
 
   // The open session's model wins over the per-provider default, so switching
   // sessions shows (and sends) what each session actually runs with.
-  const currentProviderModel = sessionModel ?? providerModels[provider];
+  // A live agent never inherits this user's local-chat default: until it
+  // reports a model the composer shows (and sends) "leave it as it is".
+  const currentProviderModel = sessionModel
+    ?? (isLiveAgentSession ? LIVE_AGENT_UNSET_MODEL : providerModels[provider]);
   const currentProviderEffortOptions = useMemo(() => {
+    if (!sessionAcceptsEffort(selectedSessionId)) {
+      return [];
+    }
+    // A live agent's catalog says which efforts each of ITS models takes.
+    const agentOption = activeAgentModels?.OPTIONS.find((option) => option.value === currentProviderModel);
+    if (agentOption && getSupportsEffortForProvider(provider)) {
+      return agentOption.effort?.values ?? [];
+    }
     return getEffortOptionsForModel(provider, currentProviderModel);
-  }, [currentProviderModel, getEffortOptionsForModel, provider]);
+  }, [
+    activeAgentModels,
+    currentProviderModel,
+    getEffortOptionsForModel,
+    getSupportsEffortForProvider,
+    provider,
+    selectedSessionId,
+  ]);
   const currentProviderEffort = useMemo(() => {
+    if (isLiveAgentSession) {
+      // Only what the user picked for this agent, and only while the agent's
+      // current model accepts it; otherwise the agent's own setting stands.
+      const pickedEffort = activeSessionSelection?.effort ?? DEFAULT_EFFORT_VALUE;
+      return currentProviderEffortOptions.some((option) => option.value === pickedEffort)
+        ? pickedEffort
+        : DEFAULT_EFFORT_VALUE;
+    }
     return reconcileStoredEffort(
       provider,
       currentProviderModel,
@@ -734,10 +893,18 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
         ?? providerEfforts[provider]
         ?? DEFAULT_EFFORT_VALUE,
     );
-  }, [activeSessionSelection?.effort, currentProviderModel, provider, providerEfforts, reconcileStoredEffort]);
+  }, [
+    activeSessionSelection?.effort,
+    currentProviderEffortOptions,
+    currentProviderModel,
+    isLiveAgentSession,
+    provider,
+    providerEfforts,
+    reconcileStoredEffort,
+  ]);
   const currentProviderModelOptions = useMemo(
-    () => providerModelCatalog[provider]?.OPTIONS ?? [],
-    [provider, providerModelCatalog],
+    () => activeAgentModels?.OPTIONS ?? providerModelCatalog[provider]?.OPTIONS ?? [],
+    [activeAgentModels, provider, providerModelCatalog],
   );
 
   const applyProviderCatalog = useCallback((
@@ -880,5 +1047,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     selectProviderModel,
     selectProviderEffort,
     resolvePermissionModeForProvider,
+    isLiveAgentSession,
+    refreshSessionSelection,
   };
 }

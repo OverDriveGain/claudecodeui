@@ -211,6 +211,21 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
         });
         break;
 
+      // MYMU: a live agent's own notices (conversation cleared, model switched,
+      // compact boundary). Dropping them left a typed /clear looking ignored.
+      case 'system':
+        if (msg.content) {
+          converted.push({
+            type: 'assistant',
+            content: msg.content,
+            timestamp: msg.timestamp,
+            isSystemNotice: true,
+            systemLevel: msg.level,
+            ...sharedMetadata,
+          });
+        }
+        break;
+
       case 'interactive_prompt':
         converted.push({
           type: 'assistant',

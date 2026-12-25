@@ -41,7 +41,10 @@ export type MessageKind =
   | 'permission_cancelled'
   | 'session_created'
   | 'interactive_prompt'
-  | 'task_notification';
+  | 'task_notification'
+  // MYMU: informational divider row (conversation cleared, model switched,
+  // compact boundary) — rendered as a dim centered notice, never as a bubble.
+  | 'system';
 
 export interface NormalizedMessage {
   /** MYMU: harness-injected user-role row (skill payloads) — renders as a context chip. */
@@ -75,6 +78,8 @@ export interface NormalizedMessage {
   isLocalCommand?: boolean;
   isLocalCommandStdout?: boolean;
   isCompactSummary?: boolean;
+  /** `system` rows: severity of the notice. */
+  level?: 'info' | 'warning' | 'error' | string;
   images?: Array<{ path?: string; data?: string; name?: string }>;
   files?: Array<{ path?: string; name?: string; mimeType?: string; size?: number }>;
   toolName?: string;

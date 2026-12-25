@@ -382,6 +382,9 @@ export default function ProviderSelectionEmptyState({
                   model: opencodeModel,
                   defaultValue: "Ready with OpenCode {{model}}",
                 }),
+                // Live-only harnesses never start a chat from this screen.
+                kimi: "",
+                vibe: "",
               }[provider]
             }
           </p>

@@ -458,6 +458,41 @@ export async function getCxActiveModel(sessionId) {
   return seen ? { model: seen, modelId: seen, source: 'agent' } : null;
 }
 
+/**
+ * The models ONE agent's own codex app-server offers (`model/list`), for the
+ * model picker — the agent's login decides this, not the host's codex CLI.
+ * @returns {Promise<Array<{ value: string, label: string, efforts: string[], defaultEffort: string | null }>>}
+ */
+export async function listCxModels(agentName) {
+  const reg = agentName ? registration(agentName) : listCxRegistrations()[0];
+  if (!reg) return [];
+  const models = [];
+  let cursor = null;
+  // Paged; a handful of pages covers any real catalog.
+  for (let page = 0; page < 10; page += 1) {
+    const res = await cxRpc(reg.name, 'model/list', cursor ? { cursor } : {});
+    const rows = Array.isArray(res?.data) ? res.data : Array.isArray(res?.models) ? res.models : [];
+    for (const row of rows) {
+      const value = typeof row?.model === 'string' && row.model ? row.model : typeof row?.id === 'string' ? row.id : '';
+      if (!value || row.hidden === true) continue;
+      const efforts = Array.isArray(row.supportedReasoningEfforts)
+        ? row.supportedReasoningEfforts
+          .map((e) => (typeof e === 'string' ? e : e?.reasoningEffort))
+          .filter((e) => typeof e === 'string' && e)
+        : [];
+      models.push({
+        value,
+        label: (typeof row.displayName === 'string' && row.displayName) || value,
+        efforts,
+        defaultEffort: typeof row.defaultReasoningEffort === 'string' ? row.defaultReasoningEffort : null,
+      });
+    }
+    cursor = typeof res?.nextCursor === 'string' && res.nextCursor ? res.nextCursor : null;
+    if (!cursor) break;
+  }
+  return models;
+}
+
 // ── item translation ─────────────────────────────────────────────────────────
 //
 // One ThreadItem → GUI frames. Used for BOTH history rows and live

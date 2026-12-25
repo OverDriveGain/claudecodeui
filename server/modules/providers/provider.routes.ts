@@ -543,12 +543,22 @@ router.get(
     }).user;
     const harness = liveHarnessService.parseHarness(req.params.provider);
     if (harness) {
-      const models = applyUserModelDeny(await liveHarnessService.getModels(harness), effectiveModelDeny(authedUser));
+      // `?sessionId=` narrows the list to that agent's own server.
+      const agentSessionId = readOptionalQueryString(req.query.sessionId);
+      const models = applyUserModelDeny(
+        await liveHarnessService.getModels(harness, agentSessionId),
+        effectiveModelDeny(authedUser),
+      );
       res.json(createApiSuccessResponse({ provider: harness, models }));
       return;
     }
     const provider = parseProvider(req.params.provider);
-    const catalog = await providerModelsService.getProviderModels(provider);
+    // `?sessionId=` asks for THAT session's catalog: a live OpenCode/Codex
+    // agent lists what its own server offers, anything else the provider's.
+    const sessionId = readOptionalQueryString(req.query.sessionId);
+    const catalog = sessionId
+      ? await providerModelsService.getSessionProviderModels(provider, sessionId)
+      : await providerModelsService.getProviderModels(provider);
     const models = applyUserModelDeny(catalog, effectiveModelDeny(authedUser));
     res.json(createApiSuccessResponse({ provider, models }));
   }),

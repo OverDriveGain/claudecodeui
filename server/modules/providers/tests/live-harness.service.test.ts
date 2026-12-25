@@ -103,3 +103,23 @@ test('auth status uses the engine credential check when it has one', async () =>
   hasKey = true;
   assert.equal((await service.getAuthStatus('vibe')).authenticated, true);
 });
+
+test('models with a sessionId come from that agent and honor the capture policy', async () => {
+  const asked: Array<string | null> = [];
+  const { engine } = stubEngine({
+    listModels: async (agent: string | null) => {
+      asked.push(agent);
+      return [{ value: 'kimi/k3', label: 'Kimi K3', efforts: [], defaultEffort: null }];
+    },
+  });
+  const service = createLiveHarnessService({ engines: { kimi: engine }, isAllowed: async (id) => id === 'kms_agent_1' });
+
+  assert.deepEqual(await service.getModels('kimi', 'kms_agent_1'), {
+    OPTIONS: [{ value: 'kimi/k3', label: 'Kimi K3' }],
+    DEFAULT: 'kimi/k3',
+  });
+  assert.deepEqual(asked, ['agent'], 'the list is read from the session\'s own agent');
+
+  await assert.rejects(service.getModels('kimi', 'kms_other_2'), /not available on your account/);
+  await assert.rejects(service.getModels('kimi', 'ocs_x_1'), /not a live kimi agent session/);
+});

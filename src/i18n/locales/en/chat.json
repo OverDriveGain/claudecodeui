@@ -18,7 +18,9 @@
     "claude": "Claude",
     "cursor": "Cursor",
     "codex": "Codex",
-    "opencode": "OpenCode"
+    "opencode": "OpenCode",
+    "kimi": "Kimi",
+    "vibe": "Vibe"
   },
   "tools": {
     "settings": "Tool Settings",

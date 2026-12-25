@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../../utils/api';
+import { readErrorResponse } from '../../../utils/readError';
 import type { CodeEditorFile } from '../types/types';
 import { isBinaryFile } from '../utils/binaryFile';
 import { getPreviewKind } from '../utils/previewableFile';
@@ -73,7 +74,9 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
 
         const response = await api.readFile(fileProjectId, filePath);
         if (!response.ok) {
-          throw new Error(`Failed to load file: ${response.status} ${response.statusText}`);
+          // MYMU: show the server's reason (e.g. why an agent's file is not
+          // served) instead of a bare status code.
+          throw new Error(await readErrorResponse(response, `Failed to load file: ${response.status} ${response.statusText}`));
         }
 
         const data = await response.json();

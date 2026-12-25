@@ -213,12 +213,17 @@ export function createLiveHarnessService(dependencies: LiveHarnessServiceDepende
       }
     },
 
-    /** The model picker catalog, read from a registered agent's server. */
-    async getModels(harness: LiveHarnessProvider): Promise<ProviderModelsDefinition> {
-      const engine = engineFor(harness);
+    /**
+     * The model picker catalog, read from a registered agent's server. With a
+     * `sessionId` it is THAT agent's list (agents of one harness can be logged
+     * in to different providers); without, any registered agent answers.
+     */
+    async getModels(harness: LiveHarnessProvider, sessionId?: string): Promise<ProviderModelsDefinition> {
+      const engine = sessionId ? sessionEngine(harness, sessionId) : engineFor(harness);
+      if (sessionId) await assertAllowed(sessionId);
       if (!engine.isConfigured()) return { OPTIONS: [], DEFAULT: '' };
       let models: Awaited<ReturnType<LiveHarnessEngine['listModels']>> = [];
-      try { models = await engine.listModels(null); } catch { models = []; }
+      try { models = await engine.listModels(sessionId ? engine.agentOf(sessionId) : null); } catch { models = []; }
       return {
         OPTIONS: models.map((m) => ({
           value: m.value,

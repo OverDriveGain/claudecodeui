@@ -324,6 +324,37 @@ export function setOcSessionModel(sessionId, model) {
 }
 
 /**
+ * The models ONE agent's own opencode server offers (its connected providers),
+ * for the model picker. The host's `opencode` CLI catalog is a different list:
+ * an agent logged in to DeepSeek/Ollama offers models the host has never seen,
+ * and picking a host-only model would fail the agent's turn.
+ * Value = `providerID/modelID`, exactly what prompt_async takes; efforts = the
+ * model's variants.
+ * @returns {Promise<Array<{ value: string, label: string, efforts: string[], defaultEffort: string | null }>>}
+ */
+export async function listOcModels(agentName) {
+  const reg = agentName ? registration(agentName) : listRegistrations()[0];
+  if (!reg) return [];
+  const data = await ocRequest(reg, 'GET', '/config/providers');
+  const providers = Array.isArray(data?.providers) ? data.providers : [];
+  const models = [];
+  for (const provider of providers) {
+    if (!provider || typeof provider.id !== 'string' || !provider.models || typeof provider.models !== 'object') continue;
+    for (const [modelId, model] of Object.entries(provider.models)) {
+      if (!modelId || (model && model.status && model.status !== 'active')) continue;
+      const name = (model && typeof model.name === 'string' && model.name) || modelId;
+      models.push({
+        value: `${provider.id}/${modelId}`,
+        label: `${name} · ${provider.name || provider.id}`,
+        efforts: model && model.variants && typeof model.variants === 'object' ? Object.keys(model.variants) : [],
+        defaultEffort: null,
+      });
+    }
+  }
+  return models;
+}
+
+/**
  * Which model a live OpenCode agent runs, for GET active-model. Never the
  * catalog default: null when neither the agent's messages nor a held pick say.
  *   - a held pick no prompt has carried yet → the pick, source 'pending'

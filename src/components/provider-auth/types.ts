@@ -1,4 +1,4 @@
-import type { LLMProvider } from '../../types/app';
+import type { CliProvider } from '../../types/app';
 
 export type ProviderAuthStatus = {
   authenticated: boolean;
@@ -8,11 +8,11 @@ export type ProviderAuthStatus = {
   loading: boolean;
 };
 
-export type ProviderAuthStatusMap = Record<LLMProvider, ProviderAuthStatus>;
+export type ProviderAuthStatusMap = Record<CliProvider, ProviderAuthStatus>;
 
-export const CLI_PROVIDERS: LLMProvider[] = ['claude', 'cursor', 'codex', 'opencode'];
+export const CLI_PROVIDERS: CliProvider[] = ['claude', 'cursor', 'codex', 'opencode'];
 
-export const PROVIDER_AUTH_STATUS_ENDPOINTS: Record<LLMProvider, string> = {
+export const PROVIDER_AUTH_STATUS_ENDPOINTS: Record<CliProvider, string> = {
   claude: '/api/providers/claude/auth/status',
   cursor: '/api/providers/cursor/auth/status',
   codex: '/api/providers/codex/auth/status',

@@ -1,6 +1,6 @@
-import type { LLMProvider } from '../../types/app';
+import type { CliProvider } from '../../types/app';
 
-export type McpProvider = LLMProvider;
+export type McpProvider = CliProvider;
 export type McpScope = 'user' | 'local' | 'project';
 export type McpTransport = 'stdio' | 'http' | 'sse';
 export type McpImportMode = 'form' | 'json';

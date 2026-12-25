@@ -1,10 +1,10 @@
 import { Check } from 'lucide-react';
 import LLMProviderLogo from '../../../llm-provider-logo/LLMProviderLogo';
-import type { LLMProvider } from '../../../../types/app';
+import type { CliProvider } from '../../../../types/app';
 import type { ProviderAuthStatus } from '../../../provider-auth/types';
 
 type AgentConnectionCardProps = {
-  provider: LLMProvider;
+  provider: CliProvider;
   title: string;
   status: ProviderAuthStatus;
   connectedClassName: string;

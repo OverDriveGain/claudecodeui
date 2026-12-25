@@ -4,7 +4,7 @@ import type { Project } from '../../../types/app';
 import type { SubagentChildTool } from '../types/types';
 
 import { getToolConfig } from './configs/toolConfigs';
-import { OneLineDisplay, BashCommandDisplay, CollapsibleDisplay, ToolDiffViewer, MarkdownContent, FileListContent, TodoListContent, TaskListContent, TextContent, QuestionAnswerContent, SubagentContainer, FileDeliveryContent } from './components';
+import { OneLineDisplay, BashCommandDisplay, CollapsibleDisplay, ToolDiffViewer, MarkdownContent, FileListContent, TodoListContent, TaskListContent, TextContent, QuestionAnswerContent, parseQuestionAnswersFromResult, SubagentContainer, FileDeliveryContent } from './components';
 import { PlanDisplay } from './components/PlanDisplay';
 import { ToolStatusBadge } from './components/ToolStatusBadge';
 import type { ToolStatus } from './components/ToolStatusBadge';
@@ -288,7 +288,12 @@ export const ToolRenderer: React.FC<ToolRendererProps> = memo(({
         contentComponent = (
           <QuestionAnswerContent
             questions={contentProps.questions || []}
-            answers={contentProps.answers || {}}
+            answers={
+              Object.keys(contentProps.answers || {}).length > 0
+                ? contentProps.answers
+                : parseQuestionAnswersFromResult(toolResult, contentProps.questions)
+            }
+            pending={!toolResult}
           />
         );
         break;

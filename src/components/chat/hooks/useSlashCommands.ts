@@ -3,6 +3,7 @@ import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
 import { safeLocalStorage } from '../utils/chatStorage';
+import { liveAgentProviderOf } from '../../../utils/liveAgents';
 import type { LLMProvider, Project } from '../../../types/app';
 
 const COMMAND_QUERY_DEBOUNCE_MS = 150;
@@ -12,7 +13,7 @@ export interface SlashCommand {
   description?: string;
   namespace?: string;
   path?: string;
-  type?: 'built-in' | 'custom' | 'skill' | string;
+  type?: 'built-in' | 'custom' | 'skill' | 'agent' | string;
   metadata?: Record<string, unknown>;
   [key: string]: unknown;
 }
@@ -20,6 +21,8 @@ export interface SlashCommand {
 interface UseSlashCommandsOptions {
   selectedProject: Project | null;
   provider: LLMProvider;
+  /** The open session; a live agent's id adds the commands its own machine runs. */
+  sessionId?: string | null;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
   textareaRef: RefObject<HTMLTextAreaElement>;
@@ -68,6 +71,41 @@ const isPromiseLike = (value: unknown): value is Promise<unknown> =>
 
 const isSkillCommand = (command: SlashCommand) =>
   command.type === 'skill' || command.metadata?.type === 'skill';
+
+/** A command the live agent itself runs: it is sent as a chat message, never executed here. */
+export const isAgentCommand = (command: SlashCommand) => command.type === 'agent';
+
+/** Commands that go into the composer as text (the user sends them) instead of running locally. */
+const isInsertedCommand = (command: SlashCommand) => isSkillCommand(command) || isAgentCommand(command);
+
+const agentCommand = (name: string, description: string): SlashCommand => ({
+  name,
+  description,
+  namespace: 'agent',
+  type: 'agent',
+});
+
+/**
+ * MYMU: commands a live agent handles on its own machine (FORK.md F1). Relay
+ * (claude) agents take `/clear` through the server's local-command hook; the
+ * OpenCode/Codex/Kimi/Vibe engines also run compact.
+ */
+const liveAgentCommands = (sessionId: string | null | undefined): SlashCommand[] => {
+  const liveProvider = liveAgentProviderOf(sessionId);
+  if (!liveProvider) {
+    return [];
+  }
+  const clear = agentCommand('/clear', 'Start a fresh conversation on this agent');
+  if (liveProvider === 'claude') {
+    return [clear];
+  }
+  // (Stopping a turn is the composer's stop button: a typed command would only
+  // queue behind the running turn.)
+  return [
+    clear,
+    agentCommand('/compact', 'Summarize this agent’s conversation to free up context'),
+  ];
+};
 
 const dedupeProviderSkills = (skills: ProviderSkill[]): ProviderSkill[] => {
   const seenCommands = new Set<string>();
@@ -138,6 +176,7 @@ const filterSlashCommands = (
 export function useSlashCommands({
   selectedProject,
   provider,
+  sessionId,
   input,
   setInput,
   textareaRef,
@@ -207,7 +246,10 @@ export function useSlashCommands({
           : null;
         const skillCommands = dedupeProviderSkills(skillsData?.data?.skills || [])
           .map(mapSkillToSlashCommand);
+        const agentCommands = liveAgentCommands(sessionId);
+        const agentCommandNames = new Set(agentCommands.map((command) => command.name));
         const allCommands: SlashCommand[] = [
+          ...agentCommands,
           ...((data.builtIn || []) as SlashCommand[]).map((command) => ({
             ...command,
             type: 'built-in',
@@ -219,8 +261,13 @@ export function useSlashCommands({
           })),
         ];
 
+        // The agent's own command wins over a same-named local one.
+        const dedupedCommands = allCommands.filter((command) => (
+          isAgentCommand(command) || !agentCommandNames.has(command.name)
+        ));
+
         const parsedHistory = readCommandHistory(selectedProject.projectId);
-        const sortedCommands = [...allCommands].sort((commandA, commandB) => {
+        const sortedCommands = [...dedupedCommands].sort((commandA, commandB) => {
           const commandAUsage = parsedHistory[commandA.name] || 0;
           const commandBUsage = parsedHistory[commandB.name] || 0;
           return commandBUsage - commandAUsage;
@@ -241,7 +288,7 @@ export function useSlashCommands({
     return () => {
       cancelled = true;
     };
-  }, [selectedProject, provider]);
+  }, [selectedProject, provider, sessionId]);
 
   useEffect(() => {
     if (!showCommandMenu) {
@@ -332,7 +379,7 @@ export function useSlashCommands({
 
   const selectCommandFromKeyboard = useCallback(
     (command: SlashCommand) => {
-      if (isSkillCommand(command)) {
+      if (isInsertedCommand(command)) {
         insertCommandIntoInput(command);
         return;
       }
@@ -354,7 +401,7 @@ export function useSlashCommands({
       }
 
       trackCommandUsage(command);
-      if (isSkillCommand(command)) {
+      if (isInsertedCommand(command)) {
         insertCommandIntoInput(command);
         return;
       }
@@ -450,11 +497,32 @@ export function useSlashCommands({
       }
 
       if (event.key === 'Tab' || event.key === 'Enter') {
-        event.preventDefault();
         if (selectedCommandIndex >= 0) {
+          event.preventDefault();
           selectCommandFromKeyboard(filteredCommands[selectedCommandIndex]);
-        } else if (filteredCommands.length > 0) {
-          selectCommandFromKeyboard(filteredCommands[0]);
+          return true;
+        }
+
+        // The visible list trails the keyboard by the query debounce, so a fast
+        // "/clear⏎" used to run whatever was listed first (/help). Resolve the
+        // command from what is actually typed.
+        const typedToken = slashPosition >= 0 ? (input.slice(slashPosition).split(/\s/)[0] ?? '') : '';
+        const typedMatches = typedToken
+          ? filterSlashCommands(slashCommands, typedToken.slice(1))
+          : filteredCommands;
+        const exactMatch = typedMatches.find((command) => command.name.toLowerCase() === typedToken.toLowerCase());
+
+        if (event.key === 'Enter' && typedToken && (typedMatches.length === 0 || (exactMatch && isInsertedCommand(exactMatch)))) {
+          // Nothing to complete (unknown command, or a fully typed command that
+          // is sent as text): close the menu and let Enter send the message.
+          resetCommandMenuState();
+          return false;
+        }
+
+        event.preventDefault();
+        const target = exactMatch ?? typedMatches[0];
+        if (target) {
+          selectCommandFromKeyboard(target);
         }
         return true;
       }
@@ -467,7 +535,16 @@ export function useSlashCommands({
 
       return false;
     },
-    [showCommandMenu, filteredCommands, resetCommandMenuState, selectCommandFromKeyboard, selectedCommandIndex],
+    [
+      showCommandMenu,
+      filteredCommands,
+      input,
+      resetCommandMenuState,
+      selectCommandFromKeyboard,
+      selectedCommandIndex,
+      slashCommands,
+      slashPosition,
+    ],
   );
 
   useEffect(

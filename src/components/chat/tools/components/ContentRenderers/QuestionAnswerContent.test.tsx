@@ -75,3 +75,38 @@ test('still renders a well-formed question + answer', () => {
   );
   assert.ok(html.includes('Pick one?'));
 });
+
+// A live agent's transcript carries the answers only in the tool result text.
+test('answers are read from a live agent tool result', async () => {
+  const { parseQuestionAnswersFromResult } = await import('./QuestionAnswerContent');
+  const questions = [
+    { question: 'Do you prefer Tea or Coffee?', options: [{ label: 'Tea' }, { label: 'Coffee' }] },
+    { question: 'Which sizes?', options: [{ label: 'S' }, { label: 'L' }], multiSelect: true },
+  ];
+  const result = {
+    content: 'Your questions have been answered: "Do you prefer Tea or Coffee?"="Coffee", "Which sizes?"="S, L". You can now continue with these answers in mind.',
+    isError: false,
+  };
+  assert.deepEqual(parseQuestionAnswersFromResult(result, questions), {
+    'Do you prefer Tea or Coffee?': 'Coffee',
+    'Which sizes?': 'S, L',
+  });
+  // Content blocks, a custom answer with a quote in it, and an unanswered question.
+  assert.deepEqual(
+    parseQuestionAnswersFromResult(
+      { content: [{ type: 'text', text: 'User has answered your questions: "Do you prefer Tea or Coffee?"="the "good" one".' }] },
+      questions,
+    ),
+    { 'Do you prefer Tea or Coffee?': 'the "good" one' },
+  );
+  assert.deepEqual(parseQuestionAnswersFromResult(null, questions), {});
+  assert.deepEqual(parseQuestionAnswersFromResult({ content: 'declined' }, 'nope'), {});
+});
+
+test('an open question reads as waiting, an unanswered finished one as skipped', () => {
+  const questions = [{ question: 'Pick one?', options: [{ label: 'A' }] }] as never;
+  const open = renderToStaticMarkup(React.createElement(QuestionAnswerContent, { questions, answers: {}, pending: true }));
+  assert.match(open, /Waiting for your answer/);
+  const done = renderToStaticMarkup(React.createElement(QuestionAnswerContent, { questions, answers: {} }));
+  assert.match(done, /Skipped/);
+});

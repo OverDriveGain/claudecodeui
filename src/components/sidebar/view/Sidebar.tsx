@@ -19,6 +19,7 @@ import AgentsList from './subcomponents/AgentsList';
 import { useHiddenAgents } from '../../../hooks/useHiddenAgents';
 import { useAuth } from '../../auth/context/AuthContext';
 import { agentDisplayKey } from '../../../utils/agentKey';
+import { liveAgentProviderOf } from '../../../utils/liveAgents';
 import { useRemoteHosts } from '../../../utils/remoteHosts';
 import { agentHostKey, useHiddenHosts } from '../../../utils/hostFocus';
 import type { SidebarProjectListProps } from './subcomponents/SidebarProjectList';
@@ -336,7 +337,7 @@ function Sidebar({
               // The server emits null when it can't resolve a project row for
               // the search hit; treat that as "no project" and still navigate
               // to the session so the user can open it from the URL.
-              const resolvedProvider = (provider || 'claude') as LLMProvider;
+              const resolvedProvider = liveAgentProviderOf(sessionId) ?? ((provider || 'claude') as LLMProvider);
               const project = projectId ? projects.find(p => p.projectId === projectId) : null;
               const searchTarget = { __searchTargetTimestamp: messageTimestamp || null, __searchTargetSnippet: messageSnippet || null };
               const sessionObj = {

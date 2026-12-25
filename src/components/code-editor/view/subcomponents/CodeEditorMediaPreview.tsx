@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
-import { authenticatedFetch } from '../../../../utils/api';
+import { api } from '../../../../utils/api';
+import { readErrorResponse } from '../../../../utils/readError';
 import type { CodeEditorFile } from '../../types/types';
 import { getPreviewMimeType, type PreviewKind } from '../../utils/previewableFile';
 
@@ -74,11 +75,13 @@ export default function CodeEditorMediaPreview({
         // The content endpoint requires the auth header, so we fetch the bytes
         // ourselves and hand the media element a blob URL instead of a bare src.
         // Fetching a blob (rather than streaming) also lets <video>/<audio> seek.
-        const contentUrl = `/api/file-tree/projects/${projectId}/files/content?path=${encodeURIComponent(file.path)}`;
-        const response = await authenticatedFetch(contentUrl, { signal: controller.signal });
+        // MYMU: through the api layer so a peer-host agent is read from its own
+        // host and a file outside the agent's project root falls back to the
+        // hand-over endpoint.
+        const response = await api.readFileBlob(projectId, file.path, { signal: controller.signal });
 
         if (!response.ok) {
-          throw new Error(`Request failed with status ${response.status}`);
+          throw new Error(await readErrorResponse(response, labels.error));
         }
 
         const blob = await response.blob();
@@ -122,7 +125,7 @@ export default function CodeEditorMediaPreview({
           return;
         }
         console.error('Error loading preview:', loadError);
-        setError(labels.error);
+        setError(loadError instanceof Error && loadError.message ? loadError.message : labels.error);
       } finally {
         setLoading(false);
       }

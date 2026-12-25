@@ -1,4 +1,10 @@
-export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode';
+/** Harnesses that only exist as live agents (MYMU F1): no local runtime, login or settings. */
+export type LiveHarnessProvider = 'kimi' | 'vibe';
+
+/** Providers this host can run itself (CLI login, settings, new local chats). */
+export type CliProvider = 'claude' | 'cursor' | 'codex' | 'opencode';
+
+export type LLMProvider = CliProvider | LiveHarnessProvider;
 
 export type ProviderModelOption = {
   value: string;

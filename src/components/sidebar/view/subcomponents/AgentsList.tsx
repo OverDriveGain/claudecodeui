@@ -9,17 +9,12 @@ import type { Project, ProjectSession } from '../../../../types/app';
 import type { SessionWithProvider } from '../../types/types';
 import { cn } from '../../../../lib/utils';
 import { api } from '../../../../utils/api';
+import { liveAgentProviderOf } from '../../../../utils/liveAgents';
 import { useRemoteHosts } from '../../../../utils/remoteHosts';
 import { agentHostKey, hostKeyLabel, toggleHostHidden, useHiddenHosts } from '../../../../utils/hostFocus';
 
 /** The harness behind a live agent session, from its id prefix (claude relay otherwise). */
-const agentProviderOf = (sessionId: string): string => {
-  if (sessionId.startsWith('ocs_')) return 'opencode';
-  if (sessionId.startsWith('cxs_')) return 'codex';
-  if (sessionId.startsWith('kms_')) return 'kimi';
-  if (sessionId.startsWith('vbs_')) return 'vibe';
-  return 'claude';
-};
+const agentProviderOf = (sessionId: string): string => liveAgentProviderOf(sessionId) ?? 'claude';
 
 type AgentsListProps = {
   agents: Project[];

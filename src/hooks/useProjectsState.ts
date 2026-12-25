@@ -19,6 +19,7 @@ import {
   subscribeAgentHostAssignments,
 } from '../utils/agentHostAssignments';
 import { agentDisplayKey } from '../utils/agentKey';
+import { liveAgentProviderOf, resolveSessionProvider } from '../utils/liveAgents';
 import type {
   AppTab,
   LLMProvider,
@@ -195,12 +196,10 @@ const readSelectedProvider = (): LLMProvider => {
   }
 };
 
-const getSessionProvider = (session: ProjectSession): LLMProvider => {
-  const provider = session.__provider ?? session.provider;
-  return typeof provider === 'string' && provider.trim()
-    ? provider as LLMProvider
-    : DEFAULT_PROVIDER;
-};
+// MYMU: a live agent's harness comes from its id prefix (the payload says `claude`).
+const getSessionProvider = (session: ProjectSession): LLMProvider => (
+  resolveSessionProvider(session, DEFAULT_PROVIDER)
+);
 
 const normalizeSessionProvider = (session: ProjectSession): ProjectSession => ({
   ...session,
@@ -1155,10 +1154,10 @@ export function useProjectsState({
         summary: details.summary ?? '',
         createdAt: details.createdAt ?? undefined,
         lastActivity: details.lastActivity ?? undefined,
-        __provider:
-          typeof details.provider === 'string' && details.provider.trim()
+        __provider: liveAgentProviderOf(sessionId)
+          ?? (typeof details.provider === 'string' && details.provider.trim()
             ? (details.provider as LLMProvider)
-            : readSelectedProvider(),
+            : readSelectedProvider()),
         __projectId: resolvedProjectId,
       };
 

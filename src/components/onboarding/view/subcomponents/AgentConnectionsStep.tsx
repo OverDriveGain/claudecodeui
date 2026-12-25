@@ -1,11 +1,11 @@
-import type { LLMProvider } from '../../../../types/app';
+import type { CliProvider } from '../../../../types/app';
 import type { ProviderAuthStatusMap } from '../../../provider-auth/types';
 
 import AgentConnectionCard from './AgentConnectionCard';
 
 type AgentConnectionsStepProps = {
   providerStatuses: ProviderAuthStatusMap;
-  onOpenProviderLogin: (provider: LLMProvider) => void;
+  onOpenProviderLogin: (provider: CliProvider) => void;
 };
 
 const providerCards = [

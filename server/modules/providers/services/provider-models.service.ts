@@ -15,8 +15,8 @@ import {
   getRemoteActiveModel,
   setRemoteSessionModel,
 } from '@/remote-control/rc-client.js';
-import { getOcActiveModel, setOcSessionModel } from '@/remote-control/oc-client.js';
-import { getCxActiveModel, setCxSessionModel } from '@/remote-control/cx-client.js';
+import { getOcActiveModel, listOcModels, parseOcId, setOcSessionModel } from '@/remote-control/oc-client.js';
+import { getCxActiveModel, listCxModels, parseCxId, setCxSessionModel } from '@/remote-control/cx-client.js';
 import { getKmActiveModel, setKmSessionModel } from '@/remote-control/km-client.js';
 import { getVbActiveModel, setVbSessionModel } from '@/remote-control/vb-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
@@ -66,6 +66,21 @@ type ProviderModelsLiveAgents = {
     { model: string; modelId: string | null; source: 'agent' | 'pending' } | null
   >;
   holdModel(sessionId: string, model: string): boolean;
+  /**
+   * The models that agent's own server offers (its login decides them, not this
+   * host's CLI catalog). Absent/null = the engine can't say; the host catalog
+   * stands in.
+   */
+  listModels?(sessionId: string): Promise<LiveAgentModel[] | null>;
+};
+
+/** One model as a live agent's own server lists it. */
+type LiveAgentModel = { value: string; label: string; efforts: string[]; defaultEffort: string | null };
+
+/** Which provider a live engine's session ids belong to (`ocs_` is always OpenCode, …). */
+const LIVE_ENGINE_PROVIDERS: Record<string, string> = {
+  ocs_: 'opencode',
+  cxs_: 'codex',
 };
 
 type ProviderModelsServiceDependencies = {
@@ -82,8 +97,22 @@ const isRemoteAgentSessionId = (sessionId: string): boolean =>
 
 /** Live agents attached through their own harness server (OpenCode, Codex, Kimi, Vibe). */
 const LIVE_ENGINES: Record<string, ProviderModelsLiveAgents> = {
-  ocs_: { getActiveModel: getOcActiveModel, holdModel: setOcSessionModel },
-  cxs_: { getActiveModel: getCxActiveModel, holdModel: setCxSessionModel },
+  ocs_: {
+    getActiveModel: getOcActiveModel,
+    holdModel: setOcSessionModel,
+    listModels: async (sessionId) => {
+      const agent = parseOcId(sessionId)?.agent;
+      return agent ? listOcModels(agent) : null;
+    },
+  },
+  cxs_: {
+    getActiveModel: getCxActiveModel,
+    holdModel: setCxSessionModel,
+    listModels: async (sessionId) => {
+      const agent = parseCxId(sessionId)?.agent;
+      return agent ? listCxModels(agent) : null;
+    },
+  },
   // Kimi switches live (session profile), so its "hold" is applied at once.
   kms_: { getActiveModel: getKmActiveModel, holdModel: setKmSessionModel },
   // Vibe writes the pick to the session (`config/model/write`, session only).
@@ -98,6 +127,7 @@ const isLiveEngineSessionId = (sessionId: string): boolean => liveEngineFor(sess
 const defaultLiveAgents: ProviderModelsLiveAgents = {
   getActiveModel: async (sessionId) => (await liveEngineFor(sessionId)?.getActiveModel(sessionId)) ?? null,
   holdModel: (sessionId, model) => liveEngineFor(sessionId)?.holdModel(sessionId, model) ?? false,
+  listModels: async (sessionId) => (await liveEngineFor(sessionId)?.listModels?.(sessionId)) ?? null,
 };
 
 const defaultRemoteAgents: ProviderModelsRemoteAgents = {
@@ -160,6 +190,54 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
   const getProviderModels = async (provider: LLMProvider): Promise<ProviderModelsDefinition> => {
     const predefined = await resolveProvider(provider).models.getSupportedModels();
     return mergeProviderModels(predefined, catalog.listCustomProviderModels(provider));
+  };
+
+  /**
+   * The model picker catalog for ONE session. A live OpenCode/Codex agent
+   * answers with what its own server offers — an agent logged in to DeepSeek or
+   * a newer Codex plan lists models this host's CLI catalog has never seen, and
+   * a host-only model would fail the agent's turn. Everything else (local
+   * sessions, relay agents, an agent that can't answer right now) gets the
+   * provider catalog.
+   */
+  const getSessionProviderModels = async (
+    provider: LLMProvider,
+    sessionId: string,
+  ): Promise<ProviderModelsDefinition> => {
+    const normalizedSessionId = sessionId.trim();
+    const isProvidersLiveAgent = isLiveEngineSessionId(normalizedSessionId)
+      && LIVE_ENGINE_PROVIDERS[normalizedSessionId.slice(0, 4)] === provider;
+    if (!isProvidersLiveAgent) {
+      return getProviderModels(provider);
+    }
+    if (!(await remote.isAllowed(normalizedSessionId))) {
+      throw new AppError('This agent is not available on your account.', {
+        code: 'AGENT_NOT_ALLOWED',
+        statusCode: 403,
+      });
+    }
+
+    const agentModels = await live.listModels?.(normalizedSessionId).catch(() => null);
+    if (!agentModels || agentModels.length === 0) {
+      return getProviderModels(provider);
+    }
+    return {
+      OPTIONS: agentModels.map((model) => ({
+        value: model.value,
+        label: model.label,
+        isCustom: false,
+        ...(model.efforts.length > 0
+          ? {
+            effort: {
+              ...(model.defaultEffort ? { default: model.defaultEffort } : {}),
+              values: model.efforts.map((value) => ({ value })),
+            },
+          }
+          : {}),
+      })),
+      // No default: the agent's own current model is the truth (active-model).
+      DEFAULT: '',
+    };
   };
 
   const getCurrentActiveModel = async (
@@ -529,6 +607,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
 
   return {
     getProviderModels,
+    getSessionProviderModels,
     createCustomModel,
     updateCustomModel,
     deleteCustomModel,

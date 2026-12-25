@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 
 import StandaloneShell from '../../standalone-shell/view/StandaloneShell';
 import { IS_PLATFORM } from '../../../shared/utils';
-import type { LLMProvider } from '../../../types/app';
+import type { CliProvider } from '../../../types/app';
 
 /**
  * For empty shell instances where no project is provided,
@@ -23,7 +23,7 @@ const DEFAULT_PROJECT_FOR_EMPTY_SHELL = {
 type ProviderLoginModalProps = {
   isOpen: boolean;
   onClose: () => void;
-  provider?: LLMProvider;
+  provider?: CliProvider;
   onComplete?: (exitCode: number) => void;
   customCommand?: string;
   isAuthenticated?: boolean;
@@ -34,7 +34,7 @@ const getProviderCommand = ({
   customCommand,
   isAuthenticated: _isAuthenticated,
 }: {
-  provider: LLMProvider;
+  provider: CliProvider;
   customCommand?: string;
   isAuthenticated: boolean;
 }) => {
@@ -61,7 +61,7 @@ const getProviderCommand = ({
   return 'claude --dangerously-skip-permissions /login';
 };
 
-const getProviderTitle = (provider: LLMProvider) => {
+const getProviderTitle = (provider: CliProvider) => {
   if (provider === 'claude') return 'Claude CLI Login';
   if (provider === 'cursor') return 'Cursor CLI Login';
   if (provider === 'codex') return 'Codex CLI Login';
