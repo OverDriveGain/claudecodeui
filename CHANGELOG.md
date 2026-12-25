@@ -2,6 +2,12 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.46] — MyMu (2026-12-25)
+
+### Bug Fixes
+
+* **A user with a model block-list could not write to an agent running a blocked model** — clients send the picker's value with every prompt, and for a live agent the picker shows the model the agent already runs. A user blocked from `opus` therefore got `Model "opus" is not available on your account` on every message to an agent that was launched on opus. The model an agent already reports running is no longer treated as the user's pick (the prompt is sent without a model); switching an agent TO a blocked model — from the picker, with a send, or with a typed `/model` — is still refused. The web also stops echoing the shown model on live-agent sends (a pick is applied when it is made).
+
 ## [1.37.45] — MyMu (2026-12-25)
 
 ### Features

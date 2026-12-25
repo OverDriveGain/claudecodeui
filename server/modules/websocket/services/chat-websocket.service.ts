@@ -28,7 +28,7 @@ import {
   releaseSessionPresence,
 } from '@/modules/notifications/index.js';
 // MYMU: per-user agent visibility on the chat socket (FORK.md S2)
-import { runWithUserContext, parseAgentAllow, parseAgentDeny, effectiveAgentAllowRaw, effectiveAgentDenyRaw, effectiveLinuxUser, effectiveModelDeny, isModelBlocked } from '@/modules/mymu/index.js';
+import { runWithUserContext, parseAgentAllow, parseAgentDeny, effectiveAgentAllowRaw, effectiveAgentDenyRaw, effectiveLinuxUser, effectiveModelDeny, isAgentsOwnModel, isModelBlocked } from '@/modules/mymu/index.js';
 // MYMU: live relay agents (FORK.md S1) — relay sessions (Anthropic `cse_` ids)
 // are driven over the remote-control proxy, injected by the server root (the
 // rc-channel adapter is a root file outside the module graph, like claude-sdk).
@@ -232,7 +232,7 @@ async function handleChatSend(
   // machine owns the run; the proxy streams its frames back to this socket.
   if (isRelaySession(sessionId)) {
     const command = typeof data.content === 'string' ? data.content : '';
-    const clientOptions = (data.options ?? {}) as AnyRecord;
+    let clientOptions = (data.options ?? {}) as AnyRecord;
     // A typed "/clear" (or /new, /reset) can't be relayed as text — the agent's
     // CLI hands it to the model. Run it through the clear service (local-command
     // hook) and end the "turn" here with a divider row or an error row.
@@ -252,13 +252,25 @@ async function handleChatSend(
     if (relayModelRaw && relayModelRaw !== 'default') {
       const relayDeny = effectiveModelDeny(userId == null ? null : userDb.getUserById(Number(userId)));
       if (relayDeny.length > 0 && isModelBlocked(relayModelRaw, relayDeny)) {
-        sendProtocolError(
-          ws,
-          'MODEL_NOT_ALLOWED',
-          `Model "${relayModelRaw}" is not available on your account.`,
-          sessionId,
-        );
-        return;
+        // A client echoes the picker's value on every send, and for a live
+        // agent that value is the model the agent already runs. That is not a
+        // pick: refusing it locked a blocked user out of any agent launched on
+        // a blocked model. Send it without a model (nothing to switch) instead.
+        const reported = typedModel
+          ? null
+          : await providerModelsService
+            .resolveSessionModel('claude', { sessionId })
+            .catch(() => null);
+        if (!isAgentsOwnModel(relayModelRaw, reported)) {
+          sendProtocolError(
+            ws,
+            'MODEL_NOT_ALLOWED',
+            `Model "${relayModelRaw}" is not available on your account.`,
+            sessionId,
+          );
+          return;
+        }
+        clientOptions = { ...clientOptions, model: 'default' };
       }
     }
     // MYMU: live agents take the SAME attachment pipeline as project sessions —

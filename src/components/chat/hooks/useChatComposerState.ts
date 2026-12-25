@@ -12,6 +12,7 @@ import type {
 import { useDropzone } from 'react-dropzone';
 
 import { authenticatedFetch } from '../../../utils/api';
+import { isLiveAgentSessionId } from '../../../utils/liveAgents';
 import { pickErrorMessage } from '../../../utils/readError';
 import type { MarkSessionProcessing, SessionActivityMap } from '../../../hooks/useSessionProtection';
 import { grantClaudeToolPermission } from '../utils/chatPermissions';
@@ -751,7 +752,11 @@ export function useChatComposerState({
     const toolsSettings = getToolsSettings();
 
     return {
-      model: currentProviderModel,
+      // MYMU: a live agent's picker shows the model the agent runs; a pick is
+      // applied through POST active-model the moment it is made. Echoing the
+      // shown value on every send would re-apply it each turn, and is refused
+      // outright for a user whose block-list contains the agent's own model.
+      model: isLiveAgentSessionId(currentSessionId || selectedSession?.id) ? 'default' : currentProviderModel,
       effort: currentProviderEffort,
       permissionMode: resolvePermissionModeForProvider(provider, permissionMode),
       toolsSettings,
@@ -761,6 +766,7 @@ export function useChatComposerState({
   }, [
     currentProviderEffort,
     currentProviderModel,
+    currentSessionId,
     permissionMode,
     provider,
     resolvePermissionModeForProvider,

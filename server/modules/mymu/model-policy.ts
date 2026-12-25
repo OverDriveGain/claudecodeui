@@ -51,3 +51,31 @@ export function isModelBlocked(model: string | null | undefined, deny: string[])
   if (!normalized) return false;
   return deny.includes(normalized);
 }
+
+/** What a live agent reports it runs (GET active-model), as the policy needs it. */
+export interface AgentReportedModel {
+  model?: string | null;
+  modelId?: string | null;
+  source?: string | null;
+}
+
+/**
+ * Is the model a client sent WITH a live-agent prompt simply the model that
+ * agent already runs? Clients echo the picker's value on every send, and for a
+ * live agent the picker shows the agent's own model — so a user blocked from
+ * "opus" could not write to an agent that was launched on opus at all
+ * ("Model opus is not available on your account"). The block-list governs what
+ * a user may SWITCH an agent to; the model its operator launched it with is not
+ * the user's pick. Only a model the agent itself reports counts ('agent'), never
+ * a pending pick.
+ */
+export function isAgentsOwnModel(
+  requested: string | null | undefined,
+  reported: AgentReportedModel | null | undefined,
+): boolean {
+  const normalized = typeof requested === 'string' ? requested.trim().toLowerCase() : '';
+  if (!normalized || !reported || reported.source !== 'agent') return false;
+  return [reported.model, reported.modelId].some(
+    (value) => typeof value === 'string' && value.trim().toLowerCase() === normalized,
+  );
+}
