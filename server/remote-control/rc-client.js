@@ -28,7 +28,6 @@
  *   WS   /v1/sessions/ws/{id}/subscribe    stream the session + send control frames
  */
 
-import { execFile } from 'child_process';
 import { readFileSync } from 'fs';
 import { mkdir, readFile, writeFile, rename, readdir, stat, unlink } from 'fs/promises';
 import path from 'path';
@@ -549,9 +548,6 @@ async function listAgentsForAccount(account, { pageSize, maxPages }) {
     }
     if (!r.ok) {
       const body = await r.text().catch(() => '');
-      // An expired token here marks the agent offline; kick a background refresh
-      // so the NEXT poll heals it with no user action (non-blocking, single-flight).
-      maybeRefreshOnRosterAuthFail(account, r.status, body);
       // Partial page-through already yielded rows — keep them, note the error.
       return { rows, error: { status: r.status, message: body.slice(0, 200) } };
     }
@@ -876,91 +872,46 @@ export async function getSessionCwd(sessionId) {
  * POST a user message (string or content blocks) to a remote session. The agent's
  * reply streams back over the attach WS (opened by attachSession), not this call.
  */
-// ── OAuth access-token auto-refresh ────────────────────────────────────────────
-// MyMu is otherwise a PASSIVE reader of the credential file (getRemoteAuth): it
-// assumes some other `claude` on the host keeps the dotfile fresh. An idle agent
-// (nothing refreshing) lets the short-lived access token lapse, and every relay
-// call then 401s "authentication_error … expired" — which we used to punt to the
-// human ("run claude there"). Instead, drive the LOCAL claude CLI to refresh: it
-// owns the OAuth refresh flow and rewrites the dotfile, which resolveSpec/
-// getRemoteAuth re-read per call. Only viable while the REFRESH token is still
-// valid; a dead refresh token genuinely needs an interactive re-login, which we
-// then surface as a signed-out account (getAccountErrors → sidebar banner).
-const CLAUDE_BIN = process.env.CLAUDE_CLI_PATH || 'claude';
-const RC_REFRESH_TIMEOUT_MS = Math.max(10000, Number.parseInt(process.env.RC_REFRESH_TIMEOUT_MS || '', 10) || 60000);
+// ── OAuth login state (READ-ONLY) ──────────────────────────────────────────────
+// MyMu is a PASSIVE reader of the credential file (getRemoteAuth). It must NEVER
+// refresh the login itself — no `claude -p`, no token endpoint call. The account's
+// refresh token is single-use and shared with the host's own `claude` CLI; a second
+// refresher racing it (an earlier auto-refresh here spawned `claude -p ok` on every
+// 401, ~every 10s while the login was bad) is the double-refresh pattern that gets
+// the login revoked. Keeping the dotfile fresh is the CLI's job. All we do is read
+// expiresAt so the banner can say why sends fail.
 
 // The credential FILE backing an account label, or null when it isn't file-backed
-// (a literal RC_ACCOUNTS token / RC_OAUTH_TOKEN env) and so can't be refreshed.
+// (a literal RC_ACCOUNTS token / RC_OAUTH_TOKEN env).
 function credentialsFileForLabel(label) {
   const specs = parseAccountSpecs();
   if (specs) {
     const spec = specs.find((s) => s.label === label);
     if (!spec) return null;
     if (spec.credentialsPath) return expandHome(spec.credentialsPath);
-    return null; // literal token, no file to refresh
+    return null; // literal token, no file
   }
   if (process.env.RC_OAUTH_TOKEN) return null; // literal env token, no file
   return `${os.homedir()}/.claude/.credentials.json`;
 }
 
-// Read {accessToken, refreshValid} from a credential file (best-effort). refreshValid
-// is true only when a refresh token exists AND (if dated) hasn't itself expired.
-function readOAuthState(credPath) {
+// Read-only: is the access token in `credPath` past its expiresAt? null = unknown.
+function accessTokenExpired(credPath) {
+  if (!credPath) return null;
   try {
     const c = JSON.parse(readFileSync(credPath, 'utf8')).claudeAiOauth || {};
-    const rexp = c.refreshTokenExpiresAt;
-    return {
-      accessToken: c.accessToken || null,
-      refreshValid: Boolean(c.refreshToken) && (typeof rexp === 'number' ? rexp > Date.now() : true),
-    };
+    return typeof c.expiresAt === 'number' ? c.expiresAt <= Date.now() : null;
   } catch {
-    return { accessToken: null, refreshValid: false };
+    return null;
   }
 }
 
-// Single-flight per credential file: concurrent expired calls share one refresh.
-const refreshInFlight = new Map(); // credPath -> Promise<boolean>
-
-// Force the local claude CLI to refresh `credPath`'s access token. Resolves true iff
-// the on-disk access token actually rotated. A print-mode turn is the reliable
-// non-interactive trigger — `claude auth` exposes only login/logout/status, no
-// dedicated refresh — and the CLI refreshes the dotfile on the call it makes.
-function renewOAuthToken(credPath) {
-  if (!credPath) return Promise.resolve(false);
-  const inflight = refreshInFlight.get(credPath);
-  if (inflight) return inflight;
-  const before = readOAuthState(credPath).accessToken;
-  const p = new Promise((resolve) => {
-    // cwd = home so a refresh turn can't seed project state or hit a trust prompt
-    // in the server's app dir; env carries HOME/PATH so the CLI finds its dotfiles.
-    execFile(CLAUDE_BIN, ['-p', 'ok'], { timeout: RC_REFRESH_TIMEOUT_MS, env: process.env, cwd: os.homedir() }, (err) => {
-      const after = readOAuthState(credPath).accessToken;
-      const rotated = Boolean(after) && after !== before;
-      if (rotated) console.log('[rc] OAuth access token auto-refreshed', { credPath });
-      else if (err) console.error('[rc] OAuth auto-refresh failed', { credPath, error: err.message });
-      resolve(rotated);
-    });
-  }).finally(() => refreshInFlight.delete(credPath));
-  refreshInFlight.set(credPath, p);
-  return p;
-}
-
-// Fire-and-forget refresh from the ROSTER path: an expired token 401s the poll and
-// marks the agent offline; refreshing now heals the NEXT poll (seconds later) with
-// no user action. Non-blocking so the roster fanout never waits on a CLI spawn.
-function maybeRefreshOnRosterAuthFail(account, status, body) {
-  if (status !== 401 || !/expired/i.test(body || '')) return;
-  const credPath = credentialsFileForLabel(account?.label);
-  if (credPath && readOAuthState(credPath).refreshValid) void renewOAuthToken(credPath);
-}
-
-// Send-side auth failures a refresh could NOT fix (dead/absent refresh token). Merged
-// into getAccountErrors so a host needing a real re-login surfaces in the sidebar
-// banner immediately, not only after the next roster poll also 401s. Cleared on any
-// successful send/refresh for that label.
+// Send-side auth failures (expired login). Merged into getAccountErrors so the
+// sidebar banner shows it immediately, not only after the next roster poll also
+// 401s. Cleared on any successful send/roster fetch for that label.
 const sendAuthErrors = new Map(); // label -> { status, message }
 
-export async function sendMessage(sessionId, content, _renewed = false) {
+export async function sendMessage(sessionId, content) {
   // Mirror claude.ai/code exactly: POST to the CODE-sessions namespace with a
   // `payload`-wrapped event. This routes the message through the agent's native
   // queue (it orders messages sent mid-turn) instead of interrupting the current
@@ -1040,24 +991,16 @@ export async function sendMessage(sessionId, content, _renewed = false) {
     // burn the backoff and re-confirm it. Stop and let the caller say so.
     if (order.length > 0 && expiredLabels.size >= order.length) break;
   }
-  // Auto-refresh: the login lapsed only because nothing kept the dotfile fresh.
-  // If the refresh token is still valid, renew via the local CLI and retry the
-  // send ONCE (accounts re-resolve per call, so the retry reads the new token).
-  // Bounded by _renewed so a genuinely dead login can't loop.
-  if (!last.ok && last.authExpired && !_renewed) {
+  // Expired login: surface it, never refresh it (see "OAuth login state" above).
+  if (!last.ok && last.authExpired) {
     const label = last.expiredLabel || (order[0] && order[0].label);
-    const credPath = credentialsFileForLabel(label);
-    if (credPath && readOAuthState(credPath).refreshValid) {
-      await renewOAuthToken(credPath);
-      return sendMessage(sessionId, content, true);
-    }
-    // Refresh impossible (dead/absent refresh token, or a literal env token): a
-    // real re-login is needed. Surface it as a signed-out account in the banner
-    // (getAccountErrors) so the host stops looking healthy, and flag the caller.
     if (label) {
+      const expired = accessTokenExpired(credentialsFileForLabel(label));
       sendAuthErrors.set(label, {
         status: 401,
-        message: `Claude login expired on ${os.hostname()} — re-authenticate (run \`claude\` there).`,
+        message: expired
+          ? `Claude login expired on ${os.hostname()} — the claude CLI there must refresh it (or re-authenticate).`
+          : `Claude login rejected on ${os.hostname()} — re-authenticate (run \`claude\` there).`,
       });
     }
     last.needsReauth = true;
