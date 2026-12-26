@@ -2,6 +2,15 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.51] — MyMu (2026-12-26)
+
+### Bug Fixes
+
+* **A client that stays on a new agent's placeholder id keeps working** — an app build that does not follow `session_created` stays on `kms_/cxs_/vbs_<agent>_none` for the life of its chat view. After the first turn its history was empty, its model read "unknown", its delivered files were refused and stop did nothing. The server now resolves the placeholder to the session that first turn created, for history, active-model (read and pick), delivered files, stop and the next message; `/api/projects/agent-status` lists the agent under the placeholder id too. In memory only: after a server restart the client has to reopen the agent.
+* **Failed media says why** — an audio, video, image or file card in the web chat whose file is refused now shows the reason in plain words, the same wording as the apps (`gone`, `not_handed_over`, `sensitive_path`, `not_a_file`, `other_user`, `unreadable`, `agent_not_found`, signed out, server unreachable). A file that is served but will not play reads "This browser can't play this file. Download it instead." Before, a refused preview silently collapsed to a download row and a failed download showed one line under the whole card.
+* **Byte ranges for files read as another Linux user** — files served through the sudo/su seam (another user's home, an agent's `/tmp/claude-<uid>/…` scratchpad) ignored `Range` and always answered 200 with the whole file, so iPhone audio/video refused them or could not seek. They now answer 206 with `Content-Range` (and 416 for an unsatisfiable range), reading only the requested span. A `Range: bytes=0-0` probe gets the same JSON refusal as a plain request.
+* **No timestamp under a thinking block** — a reply that starts with "Thought for…" showed a second time under that line; the time now sits only under the reply text.
+
 ## [1.37.50] — MyMu (2026-12-26)
 
 ### Features

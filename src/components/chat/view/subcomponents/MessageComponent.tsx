@@ -456,7 +456,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
               </div>
             )}
 
-            {(shouldShowAssistantCopyControl || !isGrouped) && (
+            {(shouldShowAssistantCopyControl || (!isGrouped && !message.isThinking)) && (
               <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500">
                 {shouldShowAssistantCopyControl && (
                   <MessageCopyControl content={assistantCopyContent} messageType="assistant" />
@@ -465,10 +465,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   <MessageSpeakControl content={assistantCopyContent} />
                 )}
                 {/* Every assistant text message carries its time (not only the
-                    first row of a run); tool rows keep it on the run's first row. */}
-                {(shouldShowAssistantCopyControl || !isGrouped) && (
-                  <span data-message-time title={fullTime}>{formattedTime}</span>
-                )}
+                    first row of a run); tool rows keep it on the run's first row.
+                    Never under a thinking block: the reply below carries it. */}
+                <span data-message-time title={fullTime}>{formattedTime}</span>
               </div>
             )}
           </div>

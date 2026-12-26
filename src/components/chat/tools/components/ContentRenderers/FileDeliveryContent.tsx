@@ -1,10 +1,10 @@
-import { useState, useCallback } from 'react';
-import { Download, FileText, ExternalLink, Loader2 } from 'lucide-react';
+import { useState, useCallback, useRef } from 'react';
+import { AlertCircle, Download, FileText, ExternalLink, Loader2 } from 'lucide-react';
 
 import { authenticatedFetch } from '../../../../../utils/api';
 import { AUTH_TOKEN_STORAGE_KEY } from '../../../../auth/constants';
 import { hostForProject } from '../../../../../utils/remoteHosts';
-import { errorText, readErrorResponse } from '../../../../../utils/readError';
+import { readDeliveredFileRefusal, SERVER_UNREACHABLE, UNPLAYABLE_HERE } from '../../../../../utils/deliveredFileError';
 
 type FileDeliveryContentProps = {
   /** Absolute file paths the agent delivered (SendUserFile `files`). */
@@ -58,34 +58,67 @@ function streamUrl(projectId: string, path: string): string {
  */
 export function FileDeliveryContent({ files, caption, projectId }: FileDeliveryContentProps) {
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   // Per-path error count. A media element that errors gets remounted with a
   // cache-busted URL (a transient stream drop used to kill the player for good —
   // "video shows, then hides"); only after repeated failures do we fall back to
   // the download-only row.
   const MAX_PREVIEW_ATTEMPTS = 3;
   const [previewAttempts, setPreviewAttempts] = useState<Record<string, number>>({});
+  const previewAttemptsRef = useRef<Record<string, number>>({});
 
-  const markPreviewFailed = useCallback((path: string) => {
-    setPreviewAttempts((prev) => ({ ...prev, [path]: (prev[path] ?? 0) + 1 }));
+  // Per-path reason a file could not be shown or fetched, in plain words.
+  const [failures, setFailures] = useState<Record<string, string>>({});
+  const setFailure = useCallback((path: string, text: string | null) => {
+    setFailures((prev) => {
+      if (text === null) {
+        if (!(path in prev)) return prev;
+        const next = { ...prev };
+        delete next[path];
+        return next;
+      }
+      return prev[path] === text ? prev : { ...prev, [path]: text };
+    });
   }, []);
+
+  // A media element only says "error". Ask the server for one byte to learn
+  // why: a refusal comes back as JSON with a reason (shown at once, no point
+  // retrying); a served file that still fails is a transient drop (retry) and,
+  // after the retries, a format this browser cannot play.
+  const markPreviewFailed = useCallback((path: string) => {
+    const attempt = (previewAttemptsRef.current[path] ?? 0) + 1;
+    previewAttemptsRef.current = { ...previewAttemptsRef.current, [path]: attempt };
+    setPreviewAttempts(previewAttemptsRef.current);
+    if (!projectId) return;
+    void (async () => {
+      try {
+        const res = await fetch(streamUrl(projectId, path), { headers: { Range: 'bytes=0-0' } });
+        if (!res.ok) {
+          setFailure(path, await readDeliveredFileRefusal(res));
+          previewAttemptsRef.current = { ...previewAttemptsRef.current, [path]: MAX_PREVIEW_ATTEMPTS };
+          setPreviewAttempts(previewAttemptsRef.current);
+        } else if (attempt >= MAX_PREVIEW_ATTEMPTS) {
+          setFailure(path, UNPLAYABLE_HERE);
+        }
+      } catch {
+        setFailure(path, SERVER_UNREACHABLE);
+      }
+    })();
+  }, [projectId, setFailure]);
 
   // Fetch the bytes once (authenticated) for a forced download that keeps the
   // original filename — inline previews stream via the URL directly.
   const handleDownload = useCallback(
     async (path: string) => {
       if (!projectId) {
-        setError('No project context — cannot fetch this file.');
+        setFailure(path, 'No project context — cannot fetch this file.');
         return;
       }
-      setError(null);
+      setFailure(path, null);
       setBusy(path);
       try {
         const res = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/delivered-file?path=${encodeURIComponent(path)}`);
         if (!res.ok) {
-          // 404 gets the friendly line; for everything else surface the host's
-          // real reason (e.g. a federation/peer failure) instead of a bare code.
-          setError(res.status === 404 ? 'File no longer on disk.' : await readErrorResponse(res, `Couldn’t fetch file (HTTP ${res.status}).`));
+          setFailure(path, await readDeliveredFileRefusal(res));
           return;
         }
         const blob = await res.blob();
@@ -97,14 +130,14 @@ export function FileDeliveryContent({ files, caption, projectId }: FileDeliveryC
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
-      } catch (e) {
-        // Network/CORS throw — no Response. errorText never yields blank.
-        setError(errorText(e, 'Download failed'));
+      } catch {
+        // Network/CORS throw — no Response.
+        setFailure(path, SERVER_UNREACHABLE);
       } finally {
         setBusy(null);
       }
     },
-    [projectId],
+    [projectId, setFailure],
   );
 
   if (!Array.isArray(files) || files.length === 0) return null;
@@ -186,10 +219,15 @@ export function FileDeliveryContent({ files, caption, projectId }: FileDeliveryC
                 {busy === path ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
               </button>
             </div>
+            {failures[path] ? (
+              <div data-file-failure className="flex items-start gap-1.5 border-t border-border px-2.5 py-1.5 text-xs text-destructive">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+                <span>{failures[path]}</span>
+              </div>
+            ) : null}
           </div>
         );
       })}
-      {error ? <div className="text-xs text-destructive">{error}</div> : null}
     </div>
   );
 }

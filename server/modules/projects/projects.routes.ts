@@ -11,6 +11,7 @@ import { applyLegacyStarredProjectIds, toggleProjectStar } from '@/modules/proje
 import { isLockdownEnabled, startAgentForTenant, TenantExecError } from '@/modules/mymu/index.js';
 // MYMU: live relay agents roster (FORK.md S1)
 import { listRemoteAgents, listAccountErrors, isAgentHostedHere } from '@/services/rc.service.js';
+import { withPlaceholderAliases } from '@/remote-control/placeholder-targets.js';
 // MYMU
 import { userHiddenAgentsDb } from '@/modules/database/index.js';
 
@@ -142,7 +143,8 @@ router.get(
       accountErrors = [];
     }
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ agents, accountErrors });
+    // A client still on an agent's placeholder id finds its agent too.
+    res.json({ agents: withPlaceholderAliases(agents), accountErrors });
   }),
 );
 

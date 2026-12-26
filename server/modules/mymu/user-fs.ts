@@ -301,6 +301,43 @@ export async function readFileAsUser(user: string, filePath: string): Promise<Bu
   return runAsUser(user, ['cat', '--', filePath]);
 }
 
+/** Size in bytes of a regular file as the owning user (follows symlinks); null when it cannot be read. */
+export async function fileSizeAsUser(user: string, filePath: string): Promise<number | null> {
+  try {
+    const out = String(await runAsUser(user, ['stat', '-L', '-c', '%s', '--', filePath], { maxBuffer: 4096 })).trim();
+    return /^\d+$/.test(out) ? Number(out) : null;
+  } catch {
+    return null;
+  }
+}
+
+const READ_RANGE_SRC = `
+import sys
+path, start, remaining = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+out = sys.stdout.buffer
+with open(path, 'rb') as f:
+    f.seek(start)
+    while remaining > 0:
+        chunk = f.read(min(remaining, 1 << 20))
+        if not chunk:
+            break
+        out.write(chunk)
+        remaining -= len(chunk)
+`;
+
+/**
+ * Read `length` bytes from offset `start` as the owning user. Consumed by
+ * routes/remote-files.js so HTTP Range requests (audio/video seeking, the
+ * apps' `bytes=0-0` probe) work for files only that user can read, without
+ * reading the whole file per request.
+ */
+export async function readFileRangeAsUser(user: string, filePath: string, start: number, length: number): Promise<Buffer> {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 0) {
+    throw new Error('invalid byte range');
+  }
+  return runAsUser(user, ['python3', '-c', READ_RANGE_SRC, filePath, String(start), String(length)]);
+}
+
 /** Does the path exist for the owning user? */
 export async function existsAsUser(user: string, filePath: string): Promise<boolean> {
   try {

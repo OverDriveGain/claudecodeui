@@ -14,7 +14,7 @@ import { federationToken, inboundFederationEnabled, outboundFederationEnabled, f
 import { agentHandoverService } from '../modules/providers/index.js';
 import { resolveLocalSession } from '../services/local-sessions.js';
 import { getRemoteAgentCwd, isRemoteProjectId, sessionIdFromProjectId, isAgentCaptureAllowed } from '../services/rc.service.js';
-import { ownerForPath, readFileAsUser, existsAsUser, isDirAsUser, treeAsUser, overwriteFileAsUser, writeFileAsUser, mkdirAsUser, renameAsUser, removeAsUser } from '../services/user-fs.js';
+import { ownerForPath, readFileAsUser, readFileRangeAsUser, fileSizeAsUser, existsAsUser, isDirAsUser, treeAsUser, overwriteFileAsUser, writeFileAsUser, mkdirAsUser, renameAsUser, removeAsUser } from '../services/user-fs.js';
 // MYMU: per-user visibility. These were USED below but never imported — a
 // ReferenceError on every local-project file call (this is a .js file, so tsc
 // never saw it; same class as the two latent import bugs fixed 2026-08-29).
@@ -208,6 +208,26 @@ async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showHidden =
     });
 }
 
+/**
+ * One `Range: bytes=a-b` header against a file of `size` bytes → the inclusive
+ * span to serve, or null when it is malformed or unsatisfiable (answer 416).
+ * Suffix ranges ("bytes=-500" = last 500 bytes) and open ends are supported.
+ */
+export function parseByteRange(header, size) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
+    if (!match || (match[1] === '' && match[2] === '')) return null;
+    let start = match[1] === '' ? null : parseInt(match[1], 10);
+    let end = match[2] === '' ? null : parseInt(match[2], 10);
+    if (start === null) {
+        start = Math.max(0, size - (end ?? 0));
+        end = size - 1;
+    } else if (end === null || end >= size) {
+        end = size - 1;
+    }
+    if (start > end || start >= size) return null;
+    return { start, end };
+}
+
 export default function registerRemoteFileRoutes(app, authenticateToken) {
 
 // ============================================================================
@@ -246,54 +266,65 @@ function requireFederationToken(req, res, next) {
  * federation peer endpoint. `resolved` must already be jail-checked.
  */
 async function serveFileBytes(req, res, resolved, readAs) {
+    const mimeType = mime.lookup(resolved) || 'application/octet-stream';
     // One-instance-per-host: a path in a mapped FOREIGN linux user's home is
-    // read AS that user (sudo). Whole-buffer serve — no Range — which is fine
-    // for previews/downloads; same-user paths keep the streaming path below.
-    // `readAs` (agent hand-overs) also covers the agent's 0700 Claude temp tree.
+    // read AS that user (sudo/su). `readAs` (agent hand-overs) also covers the
+    // agent's 0700 Claude temp tree. Same Range contract as the streaming path
+    // below: iPhone audio/video refuses a source that cannot serve 206.
     const crossUser = readAs !== undefined ? readAs : ownerForPath(resolved);
     if (crossUser) {
+        const gone = () => res.status(404).json({ error: 'File not found', reason: 'gone' });
         try {
-            const bytes = await readFileAsUser(crossUser, resolved);
-            res.setHeader('Content-Type', mime.lookup(resolved) || 'application/octet-stream');
+            if (!req.headers.range) {
+                const bytes = await readFileAsUser(crossUser, resolved);
+                res.setHeader('Content-Type', mimeType);
+                res.setHeader('Accept-Ranges', 'bytes');
+                res.setHeader('Content-Length', bytes.length);
+                return res.end(bytes);
+            }
+            const size = await fileSizeAsUser(crossUser, resolved);
+            if (size === null) return gone();
+            const span = parseByteRange(req.headers.range, size);
+            res.setHeader('Accept-Ranges', 'bytes');
+            if (!span) {
+                res.setHeader('Content-Range', `bytes */${size}`);
+                return res.status(416).end();
+            }
+            const bytes = await readFileRangeAsUser(crossUser, resolved, span.start, span.end - span.start + 1);
+            // The file may have shrunk between stat and read: answer what was read.
+            const end = span.start + bytes.length - 1;
+            if (bytes.length === 0) {
+                res.setHeader('Content-Range', `bytes */${size}`);
+                return res.status(416).end();
+            }
+            res.status(206);
+            res.setHeader('Content-Type', mimeType);
+            res.setHeader('Content-Range', `bytes ${span.start}-${end}/${size}`);
             res.setHeader('Content-Length', bytes.length);
             return res.end(bytes);
         } catch {
-            return res.status(404).json({ error: 'File not found' });
+            return gone();
         }
     }
     try {
         await fsPromises.access(resolved);
     } catch {
-        return res.status(404).json({ error: 'File not found' });
+        return res.status(404).json({ error: 'File not found', reason: 'gone' });
     }
 
-    const mimeType = mime.lookup(resolved) || 'application/octet-stream';
     res.setHeader('Content-Type', mimeType);
 
     const stat = await fsPromises.stat(resolved);
     const fileSize = stat.size;
     res.setHeader('Accept-Ranges', 'bytes');
 
-    const range = req.headers.range;
-    if (range) {
-        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-        if (!match) {
+    if (req.headers.range) {
+        const span = parseByteRange(req.headers.range, fileSize);
+        if (!span) {
             res.setHeader('Content-Range', `bytes */${fileSize}`);
             return res.status(416).end();
         }
-        let start = match[1] === '' ? null : parseInt(match[1], 10);
-        let end = match[2] === '' ? null : parseInt(match[2], 10);
-        // Suffix range ("bytes=-500" => last 500 bytes).
-        if (start === null) {
-            start = Math.max(0, fileSize - (end ?? 0));
-            end = fileSize - 1;
-        } else if (end === null || end >= fileSize) {
-            end = fileSize - 1;
-        }
-        if (start > end || start >= fileSize) {
-            res.setHeader('Content-Range', `bytes */${fileSize}`);
-            return res.status(416).end();
-        }
+        const { start, end } = span;
 
         res.status(206);
         res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);

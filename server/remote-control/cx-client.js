@@ -38,6 +38,7 @@ import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 import { createHeldPicks } from './held-picks.js';
+import { rememberPlaceholderTarget, resolvePlaceholderId } from './placeholder-targets.js';
 
 const CX_PREFIX = 'cxs_';
 const REGISTRY_DIR = () =>
@@ -330,7 +331,8 @@ export async function listCxAgents() {
   return rows;
 }
 
-export async function getCxSessionCwd(sessionId) {
+export async function getCxSessionCwd(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseCxId(sessionId);
   if (!parsed) return null;
   const reg = registration(parsed.agent);
@@ -379,7 +381,8 @@ async function loadItems(agentName, threadId) {
  * Full ThreadItem rows for a session — live from the agent's server when
  * reachable (refreshing the disk cache), else the last cached copy.
  */
-export async function getCxSessionRows(sessionId) {
+export async function getCxSessionRows(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseCxId(sessionId);
   if (!parsed || parsed.thread === 'none') return [];
   const reg = registration(parsed.agent);
@@ -425,8 +428,19 @@ export async function getCxSessionRows(sessionId) {
  */
 const pickedCxModels = createHeldPicks(CACHE_DIR);
 
+// A pick is held under the id it was made for; a client still on the agent's
+// placeholder id made it for the real session (see placeholder-targets.js).
+function heldPickCx(sessionId) {
+  return pickedCxModels.get(sessionId) || pickedCxModels.get(resolvePlaceholderId(sessionId)) || null;
+}
+function dropHeldPickCx(sessionId) {
+  pickedCxModels.delete(sessionId);
+  pickedCxModels.delete(resolvePlaceholderId(sessionId));
+}
+
 /** Hold a composer pick for the next turn ('default' drops any held pick). */
-export function setCxSessionModel(sessionId, model) {
+export function setCxSessionModel(requestedId, model) {
+  const sessionId = resolvePlaceholderId(requestedId);
   if (!parseCxId(sessionId)) return false;
   if (!model || model === 'default') pickedCxModels.delete(sessionId);
   else pickedCxModels.set(sessionId, { model, at: Date.now() });
@@ -440,7 +454,8 @@ export function setCxSessionModel(sessionId, model) {
  * 'pending'. Never the catalog default: null when nothing is known.
  * @returns {Promise<{ model: string, modelId: string | null, source: 'agent' | 'pending' } | null>}
  */
-export async function getCxActiveModel(sessionId) {
+export async function getCxActiveModel(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseCxId(sessionId);
   if (!parsed) return null;
   let seen = null;
@@ -958,12 +973,11 @@ async function handleCxSlashCommand({ ws, sessionId, parsed, name }) {
 // A client that is still on the agent's placeholder id (`…_none`) after its
 // first turn must continue THAT session: starting another one per message
 // split the conversation and lost its context. placeholder id → real id.
-const cxPlaceholderTargets = new Map();
 
 /** Send one user turn to the agent's thread. */
 export async function driveCxSession({ ws, sessionId, command, model: sentModel, effort, onTurnComplete }) {
   // A pick held from POST active-model applies when the send carries none.
-  const model = (typeof sentModel === 'string' && sentModel) ? sentModel : pickedCxModels.get(sessionId)?.model;
+  const model = (typeof sentModel === 'string' && sentModel) ? sentModel : heldPickCx(sessionId)?.model;
   // Composer picks → the protocol's per-turn overrides ("for this turn and
   // subsequent turns"). Only sent when the user picked something concrete;
   // approval/sandbox policy is deliberately NOT overridable from the chat —
@@ -1000,7 +1014,8 @@ export async function driveCxSession({ ws, sessionId, command, model: sentModel,
       // Registered agent with no thread yet: start one and drive it. The GUI
       // stays on the placeholder id for this turn; the roster leaf rotates to
       // the real thread on its next refresh.
-      let newThread = cxPlaceholderTargets.get(sessionId);
+      const known = parseCxId(resolvePlaceholderId(sessionId));
+      let newThread = known && known.thread !== 'none' ? known.thread : null;
       if (newThread) {
         await ensureThreadLoaded(parsed.agent, newThread);
       } else {
@@ -1008,8 +1023,8 @@ export async function driveCxSession({ ws, sessionId, command, model: sentModel,
         newThread = res?.thread?.id;
       }
       if (!newThread) { fail('The agent could not start a thread.'); return; }
-      cxPlaceholderTargets.set(sessionId, newThread);
       const realId = makeCxId(parsed.agent, newThread);
+      rememberPlaceholderTarget(sessionId, realId);
       const state = connState(parsed.agent);
       state.loadedThreads.add(newThread);
       state.sessions.add(realId);
@@ -1023,7 +1038,7 @@ export async function driveCxSession({ ws, sessionId, command, model: sentModel,
         input: [{ type: 'text', text: command || '' }],
         ...turnOverrides,
       }, { timeout: 30000 });
-      pickedCxModels.delete(sessionId);
+      dropHeldPickCx(sessionId);
       placeholder.turnOpen = true;
       return;
     }
@@ -1033,7 +1048,7 @@ export async function driveCxSession({ ws, sessionId, command, model: sentModel,
       input: [{ type: 'text', text: command || '' }],
       ...turnOverrides,
     }, { timeout: 30000 });
-    pickedCxModels.delete(sessionId); // applied (or superseded by this send's own pick)
+    dropHeldPickCx(sessionId); // applied (or superseded by this send's own pick)
     const entry = sessionEntry(sessionId, { create: true });
     entry.turnOpen = true;
   } catch (err) {
@@ -1064,7 +1079,8 @@ export function resolveCxPermission(requestId, decision) {
 }
 
 /** Interrupt the running turn. Returns true if the abort was dispatched. */
-export function abortCxSession(sessionId) {
+export function abortCxSession(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseCxId(sessionId);
   if (!parsed) return false;
   const state = cxConns.get(parsed.agent);

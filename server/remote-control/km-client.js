@@ -49,6 +49,7 @@ import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 import { createHeldPicks } from './held-picks.js';
+import { rememberPlaceholderTarget, resolvePlaceholderId } from './placeholder-targets.js';
 
 const KM_PREFIX = 'kms_';
 const KIMI_SESSION_PREFIX = 'session_';
@@ -410,7 +411,8 @@ export async function listKmAgents() {
   return rows;
 }
 
-export async function getKmSessionCwd(sessionId) {
+export async function getKmSessionCwd(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseKmId(sessionId);
   if (!parsed) return null;
   const reg = registration(parsed.agent);
@@ -466,7 +468,8 @@ function flattenTurns(turns) {
 }
 
 /** Full Item rows for a session — live when reachable (refreshing the cache), else cached. */
-export async function getKmSessionRows(sessionId) {
+export async function getKmSessionRows(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseKmId(sessionId);
   if (!parsed || parsed.session === 'none') return [];
   if (registration(parsed.agent)) {
@@ -847,6 +850,16 @@ export async function attachKmSession(sessionId, ws) {
 /** Composer picks applied through POST active-model, until the agent reports them. */
 const pickedKmModels = createHeldPicks(CACHE_DIR);
 
+// A pick is held under the id it was made for; a client still on the agent's
+// placeholder id made it for the real session (see placeholder-targets.js).
+function heldPickKm(sessionId) {
+  return pickedKmModels.get(sessionId) || pickedKmModels.get(resolvePlaceholderId(sessionId)) || null;
+}
+function dropHeldPickKm(sessionId) {
+  pickedKmModels.delete(sessionId);
+  pickedKmModels.delete(resolvePlaceholderId(sessionId));
+}
+
 function waitForAgentState(entry) {
   if (entry.agentState) return Promise.resolve();
   return new Promise((resolve) => {
@@ -873,7 +886,8 @@ async function readAgentState(sessionId) {
  * Never the catalog default: null when nothing is known.
  * @returns {Promise<{ model: string, modelId: string | null, source: 'agent' | 'pending' } | null>}
  */
-export async function getKmActiveModel(sessionId) {
+export async function getKmActiveModel(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   if (!parseKmId(sessionId)) return null;
   const state = await readAgentState(sessionId).catch(() => null);
   const seen = state?.model || null;
@@ -901,7 +915,8 @@ async function setAgentConfig(parsed, agentConfig) {
  * reason and holds nothing — it used to be reported as applied and only logged.
  * @returns {Promise<{ ok: boolean, applied?: boolean, error?: string }>}
  */
-export async function setKmSessionModel(sessionId, model) {
+export async function setKmSessionModel(requestedId, model) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseKmId(sessionId);
   if (!parsed) return { ok: false, error: 'Not a Kimi agent session.' };
   if (!model || model === 'default') {
@@ -1002,7 +1017,6 @@ async function handleKmSlashCommand({ ws, sessionId, parsed, name }) {
 // A client that is still on the agent's placeholder id (`…_none`) after its
 // first turn must continue THAT session: starting another one per message
 // split the conversation and lost its context. placeholder id → real id.
-const kmPlaceholderTargets = new Map();
 
 /** Send one user turn to the agent's session. */
 export async function driveKmSession({ ws, sessionId, command, model: sentModel, effort, onTurnComplete }) {
@@ -1027,7 +1041,7 @@ export async function driveKmSession({ ws, sessionId, command, model: sentModel,
   const notifyEntry = sessionEntry(sessionId, { create: true });
   armTurnNotify(notifyEntry, onTurnComplete, command);
   // A send's own concrete pick wins; else a pick held from POST active-model.
-  const model = (typeof sentModel === 'string' && sentModel) ? sentModel : pickedKmModels.get(sessionId)?.model;
+  const model = (typeof sentModel === 'string' && sentModel) ? sentModel : heldPickKm(sessionId)?.model;
   // Permission posture is NOT overridable from the chat (same as the Codex and
   // OpenCode engines): it belongs to the agent's own launch config.
   const agentConfig = {
@@ -1041,10 +1055,11 @@ export async function driveKmSession({ ws, sessionId, command, model: sentModel,
       // Registered agent with no session yet: create one and drive it. The GUI
       // stays on the placeholder id for this turn; the roster leaf rotates to
       // the real session on its next refresh.
-      const kimiId = kmPlaceholderTargets.get(sessionId) || await createKimiSession(reg);
+      const known = parseKmId(resolvePlaceholderId(sessionId));
+      const kimiId = (known && known.session !== 'none' ? known.session : null) || await createKimiSession(reg);
       if (!kimiId) { fail('The agent could not start a session.'); notifyEntry.turnNotify = null; return; }
-      kmPlaceholderTargets.set(sessionId, kimiId);
       const realId = makeKmId(parsed.agent, kimiId);
+      rememberPlaceholderTarget(sessionId, realId);
       activeKmSessions.set(realId, notifyEntry); // live frames keyed by the real id reach this writer
       connState(parsed.agent).sessions.add(realId);
       target = parseKmId(realId);
@@ -1057,7 +1072,7 @@ export async function driveKmSession({ ws, sessionId, command, model: sentModel,
       `/api/v1/sessions/${encodeURIComponent(target.session)}/prompts/${promptId}`,
       { content: [{ type: 'text', text: command || '' }] },
       { timeout: 30000 });
-    pickedKmModels.delete(sessionId);
+    dropHeldPickKm(sessionId);
     entry.turnOpen = true;
   } catch (err) {
     notifyEntry.turnNotify = null;
@@ -1124,7 +1139,8 @@ export function resolveKmPermission(requestId, decision) {
 }
 
 /** Cancel the running turn. Returns true if the cancel was dispatched. */
-export function abortKmSession(sessionId) {
+export function abortKmSession(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseKmId(sessionId);
   if (!parsed || parsed.session === 'none' || !registration(parsed.agent)) return false;
   void kmHttp(parsed.agent, 'POST', `/api/v1/sessions/${encodeURIComponent(parsed.session)}:cancel`, {})

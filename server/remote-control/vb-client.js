@@ -52,6 +52,7 @@ import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { createHeldPicks } from './held-picks.js';
+import { rememberPlaceholderTarget, resolvePlaceholderId } from './placeholder-targets.js';
 
 const VB_PREFIX = 'vbs_';
 const REGISTRY_DIR = () =>
@@ -476,7 +477,8 @@ export async function listVbAgents() {
 }
 
 /** Consumer: rc.service getRemoteAgentCwd. */
-export async function getVbSessionCwd(sessionId) {
+export async function getVbSessionCwd(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseVbId(sessionId);
   if (!parsed) return null;
   const reg = registration(parsed.agent);
@@ -533,7 +535,8 @@ async function readSession(parsed, { historyLimit = VB_HISTORY_PAGE, cursor = nu
  * Full history rows for a session — live when reachable (refreshing the
  * cache), else cached. Consumer: providers sessions.service (history route).
  */
-export async function getVbSessionRows(sessionId) {
+export async function getVbSessionRows(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseVbId(sessionId);
   if (!parsed || parsed.session === 'none') return [];
   if (registration(parsed.agent)) {
@@ -1005,6 +1008,16 @@ async function ensureAttached(parsed, entry) {
 /** Composer picks not yet reported by the session. */
 const pickedVbModels = createHeldPicks(CACHE_DIR);
 
+// A pick is held under the id it was made for; a client still on the agent's
+// placeholder id made it for the real session (see placeholder-targets.js).
+function heldPickVb(sessionId) {
+  return pickedVbModels.get(sessionId) || pickedVbModels.get(resolvePlaceholderId(sessionId)) || null;
+}
+function dropHeldPickVb(sessionId) {
+  pickedVbModels.delete(sessionId);
+  pickedVbModels.delete(resolvePlaceholderId(sessionId));
+}
+
 const aliasOf = (cfg) => {
   const alias = cfg?.config?.activeModel?.alias;
   return typeof alias === 'string' && alias ? alias : null;
@@ -1036,7 +1049,8 @@ async function readSessionModel(parsed) {
  * Consumer: providers live-harness / provider-models services.
  * @returns {Promise<{ model: string, modelId: string | null, source: 'agent' | 'pending' } | null>}
  */
-export async function getVbActiveModel(sessionId) {
+export async function getVbActiveModel(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseVbId(sessionId);
   if (!parsed || !registration(parsed.agent)) return null;
   const picked = pickedVbModels.get(sessionId) || null;
@@ -1067,7 +1081,8 @@ async function writeSessionModel(parsed, { model, effort }) {
  * attached gets it right before its next turn. Reads 'pending' until reported.
  * Consumer: providers live-harness / provider-models services.
  */
-export async function setVbSessionModel(sessionId, model) {
+export async function setVbSessionModel(requestedId, model) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseVbId(sessionId);
   if (!parsed) return { ok: false, error: 'Not a Vibe agent session.' };
   if (!model || model === 'default') {
@@ -1248,7 +1263,6 @@ async function startOrQueue(parsed, entry, command, key) {
 // A client that is still on the agent's placeholder id (`…_none`) after its
 // first turn must continue THAT session: starting another one per message
 // split the conversation and lost its context. placeholder id → real id.
-const vbPlaceholderTargets = new Map();
 
 /**
  * Send one user turn to the agent's session. Idle → `turn/start`; a running
@@ -1278,7 +1292,7 @@ export async function driveVbSession({ ws, sessionId, command, model: sentModel,
   const notifyEntry = sessionEntry(sessionId, { create: true });
   armTurnNotify(notifyEntry, onTurnComplete, command);
   // A send's own concrete pick wins; else a pick held from POST active-model.
-  const model = (typeof sentModel === 'string' && sentModel) ? sentModel : pickedVbModels.get(sessionId)?.model;
+  const model = (typeof sentModel === 'string' && sentModel) ? sentModel : heldPickVb(sessionId)?.model;
   // Permission posture is NOT overridable from the chat (same as the other
   // engines): it belongs to the agent's own launch config.
   try {
@@ -1287,11 +1301,12 @@ export async function driveVbSession({ ws, sessionId, command, model: sentModel,
       // Registered agent with no session yet: create one and drive it. The GUI
       // stays on the placeholder id for this turn; the roster leaf rotates to
       // the real session on its next refresh.
-      const knownVibeId = vbPlaceholderTargets.get(sessionId);
+      const known = parseVbId(resolvePlaceholderId(sessionId));
+      const knownVibeId = known && known.session !== 'none' ? known.session : null;
       const vibeId = knownVibeId || await createVibeSession(reg);
       if (!vibeId) { fail('The agent could not start a session.'); notifyEntry.turnNotify = null; return; }
-      vbPlaceholderTargets.set(sessionId, vibeId);
       const realId = makeVbId(parsed.agent, vibeId);
+      rememberPlaceholderTarget(sessionId, realId);
       activeVbSessions.set(realId, notifyEntry); // live frames keyed by the real id reach this writer
       connState(parsed.agent).sessions.add(realId);
       target = parseVbId(realId);
@@ -1303,7 +1318,7 @@ export async function driveVbSession({ ws, sessionId, command, model: sentModel,
     // A model pick on a busy session lands once its turn ends (verified).
     if (model || effort) await writeSessionModel(target, { model, effort });
     await startOrQueue(target, notifyEntry, command, `mymu-${crypto.randomUUID()}`);
-    pickedVbModels.delete(sessionId);
+    dropHeldPickVb(sessionId);
     notifyEntry.turnOpen = true;
   } catch (err) {
     notifyEntry.turnNotify = null;
@@ -1315,7 +1330,8 @@ export async function driveVbSession({ ws, sessionId, command, model: sentModel,
  * Interrupt the running turn. Returns true if the interrupt was dispatched.
  * Consumer: server/index.ts relay mux, vb-channel.
  */
-export function abortVbSession(sessionId) {
+export function abortVbSession(requestedId) {
+  const sessionId = resolvePlaceholderId(requestedId);
   const parsed = parseVbId(sessionId);
   if (!parsed || parsed.session === 'none' || !registration(parsed.agent)) return false;
   const entry = activeVbSessions.get(sessionId);
