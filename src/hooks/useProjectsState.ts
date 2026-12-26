@@ -19,7 +19,12 @@ import {
   subscribeAgentHostAssignments,
 } from '../utils/agentHostAssignments';
 import { agentDisplayKey } from '../utils/agentKey';
-import { liveAgentProviderOf, resolveSessionProvider } from '../utils/liveAgents';
+import {
+  liveAgentPlaceholderStem,
+  liveAgentProviderOf,
+  resolveLiveAgentPlaceholder,
+  resolveSessionProvider,
+} from '../utils/liveAgents';
 import type {
   AppTab,
   LLMProvider,
@@ -543,6 +548,9 @@ export function useProjectsState({
    */
   const selectedSessionRef = useRef(selectedSession);
   selectedSessionRef.current = selectedSession;
+  // Placeholder agent id → the real session its first turn created.
+  const placeholderTargetsRef = useRef(new Map<string, string>());
+  const [placeholderTargetsVersion, setPlaceholderTargetsVersion] = useState(0);
   const activeSessionsRef = useRef(activeSessions);
   activeSessionsRef.current = activeSessions;
   const selectedProjectRef = useRef(selectedProject);
@@ -911,6 +919,22 @@ export function useProjectsState({
         : null;
       const viewedSessionId = selectedSessionRef.current?.id ?? sessionId ?? null;
 
+      // MYMU: an agent's first turn was sent to its placeholder id and the
+      // agent answers with the real session it created. Remember where the
+      // placeholder went; the URL effect follows it once the turn is over.
+      if (
+        event.kind === 'session_created'
+        && eventSessionId
+        && typeof event.newSessionId === 'string'
+        && event.newSessionId
+        && event.newSessionId !== eventSessionId
+        && liveAgentPlaceholderStem(eventSessionId)
+        && placeholderTargetsRef.current.get(eventSessionId) !== event.newSessionId
+      ) {
+        placeholderTargetsRef.current.set(eventSessionId, event.newSessionId);
+        setPlaceholderTargetsVersion((version) => version + 1);
+      }
+
       if (
         eventSessionId
         && eventSessionId !== viewedSessionId
@@ -1051,6 +1075,15 @@ export function useProjectsState({
       return;
     }
 
+    // MYMU: the agent already told us where this placeholder went (its first
+    // turn's `session_created`). Follow it as soon as the turn is over — the
+    // project list still shows the placeholder row until its next refresh.
+    const knownRealSessionId = placeholderTargetsRef.current.get(sessionId);
+    if (knownRealSessionId && !activeSessions.has(sessionId)) {
+      navigate(`/session/${knownRealSessionId}`, { replace: true });
+      return;
+    }
+
     // Project membership is resolved through `projectId` after the migration.
     for (const project of projects) {
       const match = project.sessions?.find((session) => session.id === sessionId);
@@ -1066,6 +1099,26 @@ export function useProjectsState({
         if (shouldUpdateSession) {
           setSelectedSession(normalizedSession);
         }
+        return;
+      }
+    }
+
+    // MYMU: a harness agent with no session yet is opened under a placeholder
+    // id; its first turn creates the real session and the agent's row rotates
+    // to that id. Staying on the placeholder made the NEXT message start yet
+    // another session, and a reload showed an empty chat with no composer.
+    // Follow the agent to its real session once the turn is over (switching
+    // mid-turn would drop the stream being shown).
+    if (!activeSessions.has(sessionId)) {
+      const realSessionId = resolveLiveAgentPlaceholder(
+        sessionId,
+        projects.flatMap((project) => (project.sessions ?? []).map((session) => ({
+          sessionId: session.id,
+          agentName: project.displayName,
+        }))),
+      );
+      if (realSessionId) {
+        navigate(`/session/${realSessionId}`, { replace: true });
         return;
       }
     }
@@ -1174,7 +1227,16 @@ export function useProjectsState({
           : resolvedSession,
       );
     })();
-  }, [navigate, sessionId, projects, selectedProject, selectedSession?.id, selectedSession?.__provider]);
+  }, [
+    activeSessions,
+    navigate,
+    placeholderTargetsVersion,
+    sessionId,
+    projects,
+    selectedProject,
+    selectedSession?.id,
+    selectedSession?.__provider,
+  ]);
 
   const handleProjectSelect = useCallback(
     (project: Project) => {

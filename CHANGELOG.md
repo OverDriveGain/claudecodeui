@@ -2,6 +2,23 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.50] — MyMu (2026-12-26)
+
+### Features
+
+* **Every chat message shows when it was sent** — same wording as the MyMu apps, absolute so it never goes stale on screen: today `14:32`, then `Yesterday 14:32`, `Mon 09:10`, and date + time after a week (hover shows the full date). The web showed relative buckets ("12 mins ago") and only on the first row of a run of assistant messages; now every user bubble and every assistant text message carries its time.
+* **True send times in history** — Kimi and Codex history rows were stamped with the moment the history was read, so a reloaded chat showed the same (wrong) time on every message. Kimi rows now use the item's own `created_at`; Codex rows take their turn's start (prompt) and end (reply).
+
+### Bug Fixes
+
+* **A model pick survives a server restart** — for OpenCode and Codex the pick rides on the next message and was held in memory only: picked, restarted, and the next message silently ran on the old model. Held picks (all four harnesses) are now persisted next to the engine's event cache (`held-model-picks.json`, expires after a week).
+* **Kimi / Vibe: a refused model is reported, not "applied"** — the pick was answered `applied: true` before the agent's write resolved and a refusal was only logged. The answer now waits for the agent: an unknown model returns 502 `MODEL_SWITCH_FAILED` with the agent's reason and the picker rolls back; a pick made before the agent has a session is answered `applied: false` (held for the first turn).
+* **Vibe: a pick made before the first message was forgotten** on reload (read as "unknown"); it now reads as the pending pick.
+* **A new agent's second message started a second conversation** — a Codex / Kimi / Vibe agent with no session is opened under a placeholder id; the first turn created the real session but the chat stayed on the placeholder, so every further message created yet another session and a reload showed an empty chat without a composer. The engines now continue the session the placeholder started, and the web follows the agent to its real session when the turn ends (an old placeholder link resolves too).
+* **"Agent not running" in plain words** — switching the model of a Claude agent whose process is gone answered `session_inactive: this session has ended, and the request was not stored`; now `This agent is not running right now, so its model was not changed.`
+* **Local Claude sessions showed each prompt twice** — Claude Code 2.1.3xx journals API requests into the transcript (`api-request-blob`), which rendered as a second copy of the user's message stamped with the load time. Journal rows are ignored.
+* The model requests for a chat are issued under the harness its id says, not the previously open chat's.
+
 ## [1.37.46] — MyMu (2026-12-25)
 
 ### Bug Fixes

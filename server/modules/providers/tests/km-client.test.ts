@@ -55,6 +55,7 @@ const server = http.createServer((req, res) => {
     }
     if (req.method === 'POST' && p === `/api/v1/sessions/${KIMI_ID}/profile`) {
       const model = (body?.agent_config as Json | undefined)?.model;
+      if (model === 'kimi/refused') { res.end(JSON.stringify({ code: 40001, msg: 'unknown model alias', data: null, request_id: 'r' })); return; }
       if (typeof model === 'string') agentModel = model;
       res.end(ok({}));
       broadcast({ type: 'agent', session_id: KIMI_ID, agent_id: 'main', status: 'idle', model: agentModel, permission_mode: 'manual', plan_mode: false, compacting: false, swarm_mode: false, tower_mode: false, profile_revision: Date.now() });
@@ -236,10 +237,18 @@ test('interactions: approvals and questions reach the GUI and answers go back', 
 test('active model: the session setting; a fresh pick is pending until reported', async () => {
   // The drive test above switched the session to k2-turbo.
   assert.deepEqual(await km.getKmActiveModel(SID), { model: 'kimi/k2-turbo', modelId: 'kimi/k2-turbo', source: 'agent' });
-  assert.equal(km.setKmSessionModel(SID, 'kimi/k2'), true);
-  assert.equal((await km.getKmActiveModel(SID))?.source, 'pending');
+  // Answers only after the agent took the write.
+  assert.deepEqual(await km.setKmSessionModel(SID, 'kimi/k2'), { ok: true, applied: true });
   await tick(); // profile applied -> agent frame with the new model
   assert.deepEqual(await km.getKmActiveModel(SID), { model: 'kimi/k2', modelId: 'kimi/k2', source: 'agent' });
+  // A refused write is reported and holds nothing: the agent's model stands.
+  const refused = await km.setKmSessionModel(SID, 'kimi/refused');
+  assert.equal(refused.ok, false);
+  assert.match(refused.error ?? '', /unknown model alias/);
+  assert.deepEqual(await km.getKmActiveModel(SID), { model: 'kimi/k2', modelId: 'kimi/k2', source: 'agent' });
+  // No session yet: nothing to write, the pick is held for the first turn.
+  assert.deepEqual(await km.setKmSessionModel('kms_my_agent_none', 'kimi/k2'), { ok: true, applied: false });
+  assert.deepEqual(await km.setKmSessionModel('kms_my_agent_none', 'default'), { ok: true, applied: false });
   const models = await km.listKmModels('my_agent');
   assert.deepEqual(models[0], { value: 'kimi/k2', label: 'Kimi K2', efforts: ['low', 'high'], defaultEffort: null });
 });

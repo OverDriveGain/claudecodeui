@@ -10,7 +10,7 @@ import type {
   Provider,
 } from '../../types/types';
 import { formatUsageLimitText, stripProposedPlanEnvelope } from '../../utils/chatFormatting';
-import { formatMessageTimestamp } from '../../../../utils/dateUtils';
+import { formatMessageTimestamp, formatMessageTimestampFull } from '../../../../utils/dateUtils';
 import { useMinuteNow } from '../../../../hooks/useMinuteNow';
 import type { Project } from '../../../../types/app';
 import { ToolRenderer, ToolErrorDisplay, shouldHideToolResult } from '../../tools';
@@ -132,8 +132,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
     !message.isThinking;
 
 
-  // WhatsApp-style: "Just now" / "5 mins ago" / "2 hours ago" today,
-  // "Yesterday 14:32" / "Mon 09:10" / "12.08.2026 09:10" for older messages.
+  // Same wording as the apps: "14:32" today, then "Yesterday 14:32" /
+  // "Mon 09:10" / "12.08.2026 09:10". nowMs only matters at the day rollover.
+  const fullTime = useMemo(() => formatMessageTimestampFull(message.timestamp), [message.timestamp]);
   const formattedTime = useMemo(
     () => formatMessageTimestamp(message.timestamp, new Date(nowMs), tCommon),
     [message.timestamp, nowMs, tCommon],
@@ -180,13 +181,13 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                   {shouldShowUserCopyControl && (
                     <MessageCopyControl content={userCopyContent} messageType="user" />
                   )}
-                  <span className="text-gray-500 dark:text-gray-400">{formattedTime}</span>
+                  <span data-message-time title={fullTime} className="text-gray-500 dark:text-gray-400">{formattedTime}</span>
                 </div>
               </div>
             ) : (
               /* Attachment-only turn: no text bubble, but the timestamp still shows */
               <div className="flex items-center justify-end gap-1 text-xs text-muted-foreground">
-                <span>{formattedTime}</span>
+                <span data-message-time title={fullTime}>{formattedTime}</span>
               </div>
             )}
           </div>
@@ -463,7 +464,11 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 {shouldShowAssistantCopyControl && (
                   <MessageSpeakControl content={assistantCopyContent} />
                 )}
-                {!isGrouped && <span>{formattedTime}</span>}
+                {/* Every assistant text message carries its time (not only the
+                    first row of a run); tool rows keep it on the run's first row. */}
+                {(shouldShowAssistantCopyControl || !isGrouped) && (
+                  <span data-message-time title={fullTime}>{formattedTime}</span>
+                )}
               </div>
             )}
           </div>

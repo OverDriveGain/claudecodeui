@@ -71,6 +71,26 @@ test('claude history: plain text user turns carry no images field', () => {
   assert.equal(messages[0].images, undefined);
 });
 
+test('claude history: the CLI request journal is never a chat row', () => {
+  const provider = new ClaudeSessionsProvider();
+  // Claude Code 2.1.3xx: a copy of the request message, no uuid, no timestamp.
+  const blob = {
+    type: 'api-request-blob',
+    sessionId: 's',
+    hash: 'abc',
+    message: { role: 'user', content: [{ type: 'text', text: 'Reply with just the word LOCAL' }] },
+  };
+  assert.deepEqual(provider.normalizeMessage(blob, SESSION_ID), []);
+  assert.deepEqual(provider.normalizeMessage({ type: 'api-request', id: 'r1', timestamp: '2026-12-26T14:10:34.140Z' }, SESSION_ID), []);
+  // The real user row still renders, with its own time.
+  const real = provider.normalizeMessage({
+    type: 'user', uuid: 'u9', timestamp: '2026-12-26T14:10:34.065Z',
+    message: { role: 'user', content: 'Reply with just the word LOCAL' },
+  }, SESSION_ID);
+  assert.equal(real.length, 1);
+  assert.equal(real[0].timestamp, '2026-12-26T14:10:34.065Z');
+});
+
 test('claude history: file reference blocks restore non-image attachments', () => {
   const provider = new ClaudeSessionsProvider();
   const entry = {

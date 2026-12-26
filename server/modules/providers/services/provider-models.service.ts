@@ -65,7 +65,13 @@ type ProviderModelsLiveAgents = {
   getActiveModel(sessionId: string): Promise<
     { model: string; modelId: string | null; source: 'agent' | 'pending' } | null
   >;
-  holdModel(sessionId: string, model: string): boolean;
+  /**
+   * OpenCode/Codex answer at once (boolean: held). Kimi/Vibe write the agent's
+   * session and answer when the agent did: `applied` says whether it reached
+   * the agent now, `ok: false` carries the agent's refusal.
+   */
+  holdModel(sessionId: string, model: string):
+    boolean | Promise<boolean | { ok: boolean; applied?: boolean; error?: string }>;
   /**
    * The models that agent's own server offers (its login decides them, not this
    * host's CLI catalog). Absent/null = the engine can't say; the host catalog
@@ -432,11 +438,20 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
       // OpenCode/Codex: no out-of-band switch, the pick rides on the agent's
       // next turn (`applied: false` — nothing reached the agent yet). Kimi /
       // Vibe: the session's setting is changed now (`applied: true`).
-      live.holdModel(sessionId, model);
+      const held = await live.holdModel(sessionId, model);
+      const outcome = typeof held === 'boolean' ? { ok: held, applied: false } : held;
+      if (!outcome.ok) {
+        throw new AppError(outcome.error || 'The agent did not accept the model switch.', {
+          code: 'MODEL_SWITCH_FAILED',
+          statusCode: 502,
+        });
+      }
       // 'default' drops a held pick: answer with what the agent runs instead.
       if (model === 'default') return { ...(await resolveSessionModel(provider, { sessionId })), applied: false };
-      const applied = sessionId.startsWith('kms_') || sessionId.startsWith('vbs_');
-      return { provider, sessionId, model, modelId: null, effort: null, source: 'pending', applied };
+      return {
+        provider, sessionId, model, modelId: null, effort: null, source: 'pending',
+        applied: outcome.applied === true,
+      };
     }
     const result = await remote.setModel(sessionId, model);
     if (!result.ok) {

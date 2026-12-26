@@ -328,9 +328,8 @@ test('abort interrupts the active turn by id', async () => {
 test('active model: the session\'s own model; a fresh pick is pending until reported', async () => {
   // The drive test above pinned devstral-2 on the session.
   assert.deepEqual(await vb.getVbActiveModel(SID), { model: 'devstral-2', modelId: 'devstral-2', source: 'agent' });
-  assert.equal(vb.setVbSessionModel(SID, 'mistral-large-4-0'), true);
-  assert.equal((await vb.getVbActiveModel(SID))?.source, 'pending');
-  // Attached session: written now, reported once the agent applied it.
+  // Attached session: written now, answered once the agent took it.
+  assert.deepEqual(await vb.setVbSessionModel(SID, 'mistral-large-4-0'), { ok: true, applied: true });
   await until(async () => (await vb.getVbActiveModel(SID))?.source === 'agent', 'pick reported');
   assert.deepEqual(await vb.getVbActiveModel(SID), { model: 'mistral-large-4-0', modelId: 'mistral-large-4-0', source: 'agent' });
   sessionModel = null; // follows the default -> the agent's active model

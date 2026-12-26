@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
 import type { PendingPermissionRequest, PermissionMode } from '../types/types';
-import { isLiveAgentSessionId, isLiveHarnessProvider, sessionAcceptsEffort } from '../../../utils/liveAgents';
+import { isLiveAgentSessionId, isLiveHarnessProvider, liveAgentProviderOf, sessionAcceptsEffort } from '../../../utils/liveAgents';
 import type {
   ProjectSession,
   CliProvider,
@@ -547,7 +547,10 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   /** Model and reasoning effort recorded for the open session by the backend. */
   const [sessionSelection, setSessionSelection] = useState<SessionProviderSelection | null>(null);
   const selectedSessionId = selectedSession?.id?.trim() || null;
-  const selectedSessionProvider = selectedSession?.__provider ?? provider;
+  // The id prefix is authoritative for a live agent: `selectedSession` can lag
+  // one render behind the id while switching chats, which fired active-model
+  // requests for the new id under the previous chat's provider.
+  const selectedSessionProvider = liveAgentProviderOf(selectedSessionId) ?? selectedSession?.__provider ?? provider;
   const selectedSessionKey = selectedSessionId
     ? getSessionSelectionKey(selectedSessionProvider, selectedSessionId)
     : null;

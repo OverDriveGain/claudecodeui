@@ -30,6 +30,7 @@ import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
+import { createHeldPicks } from './held-picks.js';
 
 const OC_PREFIX = 'ocs_';
 const REGISTRY_DIR = () =>
@@ -304,9 +305,9 @@ export async function getOcSessionRows(sessionId) {
  * Composer picks made through POST active-model (`sessionId` → { model, at }).
  * opencode has no out-of-band model switch — the model rides on each prompt —
  * so a pick is held here and applied to the next prompt that carries none.
- * In-memory on purpose: after a restart the agent's messages are the truth.
+ * Persisted (held-picks.js): a pick made but not yet sent survives a restart.
  */
-const pickedOcModels = new Map();
+const pickedOcModels = createHeldPicks(CACHE_DIR);
 const OC_MODEL_SCAN_ROWS = 20;
 
 const ocModelOf = (info) => {

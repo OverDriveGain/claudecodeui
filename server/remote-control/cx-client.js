@@ -37,6 +37,7 @@ import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
+import { createHeldPicks } from './held-picks.js';
 
 const CX_PREFIX = 'cxs_';
 const REGISTRY_DIR = () =>
@@ -387,9 +388,7 @@ export async function getCxSessionRows(sessionId) {
       const turns = Array.isArray(thread?.turns) ? thread.turns : [];
       const items = [];
       for (const turn of turns) {
-        for (const item of Array.isArray(turn?.items) ? turn.items : []) {
-          if (item && typeof item === 'object') items.push(item);
-        }
+        for (const item of stampTurnItems(turn)) items.push(item);
       }
       return { turns, items };
     };
@@ -422,9 +421,9 @@ export async function getCxSessionRows(sessionId) {
  * Composer picks made through POST active-model (`sessionId` → { model, at }).
  * Codex applies a model as a turn/start override ("this turn and subsequent"),
  * so a pick is held here and applied to the next turn that carries none.
- * In-memory on purpose: after a restart the agent's thread is the truth.
+ * Persisted (held-picks.js): a pick made but not yet sent survives a restart.
  */
-const pickedCxModels = new Map();
+const pickedCxModels = createHeldPicks(CACHE_DIR);
 
 /** Hold a composer pick for the next turn ('default' drops any held pick). */
 export function setCxSessionModel(sessionId, model) {
@@ -510,11 +509,38 @@ function itemText(content) {
   return '';
 }
 
+/** A codex time (epoch seconds, epoch ms or ISO string) as ISO, or null. */
+function cxTimeToIso(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return new Date(value < 1e12 ? value * 1000 : value).toISOString();
+  }
+  if (typeof value === 'string' && value && !Number.isNaN(Date.parse(value))) return new Date(value).toISOString();
+  return null;
+}
+
+/**
+ * A thread's items carry no time of their own; their turn does. Stamp each
+ * item (`mymuAt`) so history shows when a message was sent: the prompt at the
+ * turn's start, everything the agent produced at its end (start while running).
+ * Kept on the cached row, so offline history keeps its times too.
+ */
+export function stampTurnItems(turn) {
+  const items = (Array.isArray(turn?.items) ? turn.items : []).filter((item) => item && typeof item === 'object');
+  const startedAt = cxTimeToIso(turn?.startedAt ?? turn?.started_at ?? turn?.createdAt);
+  const endedAt = cxTimeToIso(turn?.completedAt ?? turn?.completed_at ?? turn?.updatedAt) || startedAt;
+  if (!startedAt && !endedAt) return items;
+  return items.map((item) => (item.mymuAt
+    ? item
+    : { ...item, mymuAt: (item.type === 'userMessage' ? startedAt : endedAt) || startedAt || endedAt }));
+}
+
 /** Translate one ThreadItem into zero or more normalized frames. */
 export function translateCxItem(item, sessionId) {
   if (!item || typeof item !== 'object') return [];
   const id = item.id || crypto.randomUUID();
-  const base = { id, sessionId, provider: PROVIDER };
+  // History rows carry the time of their turn (stampTurnItems): without it
+  // every reloaded row was stamped with the moment it was read.
+  const base = { id, sessionId, provider: PROVIDER, ...(item.mymuAt ? { timestamp: item.mymuAt } : {}) };
   switch (item.type) {
     case 'userMessage': {
       const text = itemText(item.content);
@@ -929,6 +955,11 @@ async function handleCxSlashCommand({ ws, sessionId, parsed, name }) {
   say(`Unknown codex command /${name}. Built-ins: /new /clear /compact /abort /help.`, 1);
 }
 
+// A client that is still on the agent's placeholder id (`…_none`) after its
+// first turn must continue THAT session: starting another one per message
+// split the conversation and lost its context. placeholder id → real id.
+const cxPlaceholderTargets = new Map();
+
 /** Send one user turn to the agent's thread. */
 export async function driveCxSession({ ws, sessionId, command, model: sentModel, effort, onTurnComplete }) {
   // A pick held from POST active-model applies when the send carries none.
@@ -969,9 +1000,15 @@ export async function driveCxSession({ ws, sessionId, command, model: sentModel,
       // Registered agent with no thread yet: start one and drive it. The GUI
       // stays on the placeholder id for this turn; the roster leaf rotates to
       // the real thread on its next refresh.
-      const res = await cxRpc(parsed.agent, 'thread/start', { cwd: reg.cwd || undefined });
-      const newThread = res?.thread?.id;
+      let newThread = cxPlaceholderTargets.get(sessionId);
+      if (newThread) {
+        await ensureThreadLoaded(parsed.agent, newThread);
+      } else {
+        const res = await cxRpc(parsed.agent, 'thread/start', { cwd: reg.cwd || undefined });
+        newThread = res?.thread?.id;
+      }
       if (!newThread) { fail('The agent could not start a thread.'); return; }
+      cxPlaceholderTargets.set(sessionId, newThread);
       const realId = makeCxId(parsed.agent, newThread);
       const state = connState(parsed.agent);
       state.loadedThreads.add(newThread);

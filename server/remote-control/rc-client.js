@@ -1776,9 +1776,14 @@ async function sendControlRequest(sessionId, request) {
       let m;
       try { m = JSON.parse(data.toString()); } catch { return; }
       if (m?.type !== 'control_response' || m.response?.request_id !== requestId) return;
-      done(m.response.subtype === 'success'
-        ? { ok: true }
-        : { ok: false, error: String(m.response.error || 'The agent rejected the request.') });
+      if (m.response.subtype === 'success') { done({ ok: true }); return; }
+      const reason = String(m.response.error || 'The agent rejected the request.');
+      // The relay answers for an agent whose process is gone with its own code
+      // ("session_inactive: this session has ended, and the request was not
+      // stored"). Same situation as a closed session: say it in plain words.
+      done(/session_inactive|session has ended/i.test(reason)
+        ? { ok: false, notActive: true, error: 'This agent is not running right now, so its model was not changed.' }
+        : { ok: false, error: reason });
     });
     socket.once('unexpected-response', (_req, res) => done({
       ok: false,

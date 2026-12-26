@@ -77,3 +77,55 @@ export const resolveSessionProvider = (
 export const providerDisplayName = (provider: LLMProvider | string | null | undefined): string => (
   PROVIDER_DISPLAY_NAMES[provider as LLMProvider] ?? PROVIDER_DISPLAY_NAMES.claude
 );
+
+const PLACEHOLDER_SUFFIXES: ReadonlyArray<readonly [string, string]> = [
+  ['ocs_', '_ses_none'],
+  ['cxs_', '_none'],
+  ['kms_', '_none'],
+  ['vbs_', '_none'],
+];
+
+/**
+ * A registered harness agent that has no session yet is listed under a
+ * placeholder id (`kms_<agent>_none`, `ocs_<agent>_ses_none`). Its first turn
+ * creates the real session and the agent's row rotates to that id.
+ * Returns the id stem every session of that agent starts with, or null.
+ */
+export const liveAgentPlaceholderStem = (sessionId: string | null | undefined): string | null => {
+  if (typeof sessionId !== 'string') {
+    return null;
+  }
+  for (const [prefix, suffix] of PLACEHOLDER_SUFFIXES) {
+    if (sessionId.startsWith(prefix) && sessionId.endsWith(suffix) && sessionId.length > prefix.length + suffix.length) {
+      // `ocs_<agent>_ses_none` → `ocs_<agent>_ses_`; `kms_<agent>_none` → `kms_<agent>_`.
+      return sessionId.slice(0, sessionId.length - 'none'.length);
+    }
+  }
+  return null;
+};
+
+/**
+ * Where a placeholder id went: the agent's real session among the listed
+ * agent rows. `agentName` (the placeholder's row name) breaks a tie between
+ * agents whose names share a stem (`a` vs `a_b`). Null when the agent still
+ * has no session, or the match is ambiguous.
+ */
+export const resolveLiveAgentPlaceholder = (
+  placeholderId: string,
+  rows: ReadonlyArray<{ sessionId: string; agentName?: string | null }>,
+): string | null => {
+  const stem = liveAgentPlaceholderStem(placeholderId);
+  if (!stem) {
+    return null;
+  }
+  const suffixLength = placeholderId.endsWith('_ses_none') ? '_ses_none'.length : '_none'.length;
+  const agentName = placeholderId.slice(4, placeholderId.length - suffixLength);
+  const candidates = rows.filter((row) => (
+    row.sessionId.startsWith(stem) && row.sessionId !== placeholderId && !liveAgentPlaceholderStem(row.sessionId)
+  ));
+  const named = candidates.filter((row) => row.agentName === agentName);
+  if (named.length === 1) {
+    return named[0].sessionId;
+  }
+  return candidates.length === 1 ? candidates[0].sessionId : null;
+};

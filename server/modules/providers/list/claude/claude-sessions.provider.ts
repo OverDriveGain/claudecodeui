@@ -736,6 +736,15 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       return [createNormalizedMessage({ kind: 'stream_end', sessionId, provider: PROVIDER })];
     }
 
+    // MYMU: Claude Code 2.1.3xx journals each API request into the transcript
+    // (`api-request`, `api-request-blob`, …). A blob is a copy of a request
+    // message — `{ message: { role: 'user', content: [...] } }` with no uuid
+    // and no timestamp — so it rendered as a second copy of the user's prompt,
+    // stamped with the time the history was read. Bookkeeping, never a chat row.
+    if (typeof raw.type === 'string' && raw.type.startsWith('api-request')) {
+      return [];
+    }
+
     const messages: NormalizedMessage[] = [];
     // Prefer `created_at`: the relay stamps it on EVERY event (chronological,
     // fine-grained), whereas `timestamp` is only present on user events. Reading

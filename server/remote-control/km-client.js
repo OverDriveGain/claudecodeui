@@ -48,6 +48,7 @@ import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
+import { createHeldPicks } from './held-picks.js';
 
 const KM_PREFIX = 'kms_';
 const KIMI_SESSION_PREFIX = 'session_';
@@ -509,7 +510,12 @@ function toolInputOf(item) {
 export function translateKmItem(item, sessionId) {
   if (!item || typeof item !== 'object') return [];
   const id = item.item_id || crypto.randomUUID();
-  const base = { id, sessionId, provider: PROVIDER };
+  // The item's own creation time: without it every reloaded history row was
+  // stamped with the moment it was read, so the chat showed false send times.
+  const createdAt = typeof item.created_at === 'string' && !Number.isNaN(Date.parse(item.created_at))
+    ? item.created_at
+    : undefined;
+  const base = { id, sessionId, provider: PROVIDER, ...(createdAt ? { timestamp: createdAt } : {}) };
   switch (item.type) {
     case 'user_message': {
       const origin = item.origin?.kind || 'user';
@@ -839,7 +845,7 @@ export async function attachKmSession(sessionId, ws) {
 // ── active model ─────────────────────────────────────────────────────────────
 
 /** Composer picks applied through POST active-model, until the agent reports them. */
-const pickedKmModels = new Map();
+const pickedKmModels = createHeldPicks(CACHE_DIR);
 
 function waitForAgentState(entry) {
   if (entry.agentState) return Promise.resolve();
@@ -888,22 +894,32 @@ async function setAgentConfig(parsed, agentConfig) {
  * Hold a composer pick and apply it to the session now ('default' only drops a
  * held pick — the agent keeps its own setting). Kimi switches models live, so
  * the pick reads 'pending' until the session reports it.
+ *
+ * Resolves only once the agent answered the write: `applied` is true when the
+ * session took it, false when there is no session yet (the pick rides on the
+ * first turn). A refused or failed write resolves `ok: false` with the agent's
+ * reason and holds nothing — it used to be reported as applied and only logged.
+ * @returns {Promise<{ ok: boolean, applied?: boolean, error?: string }>}
  */
-export function setKmSessionModel(sessionId, model) {
+export async function setKmSessionModel(sessionId, model) {
   const parsed = parseKmId(sessionId);
-  if (!parsed) return false;
+  if (!parsed) return { ok: false, error: 'Not a Kimi agent session.' };
   if (!model || model === 'default') {
     pickedKmModels.delete(sessionId);
-    return true;
+    return { ok: true, applied: false };
+  }
+  if (parsed.session === 'none') {
+    pickedKmModels.set(sessionId, { model, at: Date.now() });
+    return { ok: true, applied: false };
+  }
+  try {
+    await setAgentConfig(parsed, { model });
+  } catch (err) {
+    console.warn('[km] model switch failed', { sessionId, error: err.message });
+    return { ok: false, error: `The Kimi agent did not accept the model: ${err.message}` };
   }
   pickedKmModels.set(sessionId, { model, at: Date.now() });
-  if (parsed.session !== 'none') {
-    void setAgentConfig(parsed, { model }).catch((err) => {
-      console.warn('[km] model switch failed', { sessionId, error: err.message });
-      pickedKmModels.delete(sessionId);
-    });
-  }
-  return true;
+  return { ok: true, applied: true };
 }
 
 /**
@@ -983,6 +999,11 @@ async function handleKmSlashCommand({ ws, sessionId, parsed, name }) {
   say(`Unknown kimi command /${name}. Built-ins: /new /clear /compact /abort /help.`, 1);
 }
 
+// A client that is still on the agent's placeholder id (`…_none`) after its
+// first turn must continue THAT session: starting another one per message
+// split the conversation and lost its context. placeholder id → real id.
+const kmPlaceholderTargets = new Map();
+
 /** Send one user turn to the agent's session. */
 export async function driveKmSession({ ws, sessionId, command, model: sentModel, effort, onTurnComplete }) {
   const parsed = parseKmId(sessionId);
@@ -1020,8 +1041,9 @@ export async function driveKmSession({ ws, sessionId, command, model: sentModel,
       // Registered agent with no session yet: create one and drive it. The GUI
       // stays on the placeholder id for this turn; the roster leaf rotates to
       // the real session on its next refresh.
-      const kimiId = await createKimiSession(reg);
+      const kimiId = kmPlaceholderTargets.get(sessionId) || await createKimiSession(reg);
       if (!kimiId) { fail('The agent could not start a session.'); notifyEntry.turnNotify = null; return; }
+      kmPlaceholderTargets.set(sessionId, kimiId);
       const realId = makeKmId(parsed.agent, kimiId);
       activeKmSessions.set(realId, notifyEntry); // live frames keyed by the real id reach this writer
       connState(parsed.agent).sessions.add(realId);

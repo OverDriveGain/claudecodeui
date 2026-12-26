@@ -59,6 +59,22 @@ test('active model: agent report, else unknown; picks are applied and gated', as
   });
   assert.deepEqual(picks, [['kms_agent_u1', 'kimi/k2-turbo']]);
 
+  // The engine's own answer wins: held for a session not started yet, and a
+  // refusal is an error with the agent's reason — never a silent "applied".
+  const held = createLiveHarnessService({
+    engines: { kimi: stubEngine({ setModel: async () => ({ ok: true, applied: false }) }).engine },
+    isAllowed: async () => true,
+  });
+  assert.equal((await held.applySessionModel('kimi', 'kms_agent_none', 'kimi/k2')).applied, false);
+  const refusing = createLiveHarnessService({
+    engines: { kimi: stubEngine({ setModel: async () => ({ ok: false, error: 'unknown model alias' }) }).engine },
+    isAllowed: async () => true,
+  });
+  await assert.rejects(
+    refusing.applySessionModel('kimi', 'kms_agent_u1', 'kimi/nope'),
+    { code: 'MODEL_SWITCH_FAILED', message: 'unknown model alias' },
+  );
+
   allowed = false;
   assert.equal((await service.resolveSessionModel('kimi', 'kms_agent_u1')).source, 'unknown');
   await assert.rejects(service.applySessionModel('kimi', 'kms_agent_u1', 'x'), { code: 'AGENT_NOT_ALLOWED' });

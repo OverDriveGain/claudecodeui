@@ -36,9 +36,14 @@ type LiveHarnessEngine = {
   /** Models an agent's server offers (any registered agent when `agent` is null). */
   listModels(agent: string | null): Promise<Array<{ value: string; label: string; efforts: string[]; defaultEffort: string | null }>>;
   getActiveModel(sessionId: string): Promise<{ model: string; modelId: string | null; source: 'agent' | 'pending' } | null>;
-  /** Apply (or hold) a pick; true when the engine took it. */
-  setModel(sessionId: string, model: string): boolean;
-  /** Whether setModel reaches the agent at once (vs on its next turn). */
+  /**
+   * Apply (or hold) a pick. Resolves once the agent answered: `applied` says
+   * whether the session took it now (false = held for its next turn),
+   * `ok: false` carries the agent's refusal. A bare boolean is "held or not".
+   */
+  setModel(sessionId: string, model: string):
+    boolean | Promise<boolean | { ok: boolean; applied?: boolean; error?: string }>;
+  /** Whether setModel reaches the agent at once (vs on its next turn) when it doesn't say. */
   appliesNow: boolean;
   /** Whether a registered agent holds a provider credential; absent = "lists models". */
   hasCredential?: (agent: string | null) => Promise<boolean>;
@@ -254,12 +259,22 @@ export function createLiveHarnessService(dependencies: LiveHarnessServiceDepende
     async applySessionModel(harness: LiveHarnessProvider, sessionId: string, model: string): Promise<LiveHarnessSessionModel> {
       const engine = sessionEngine(harness, sessionId);
       await assertAllowed(sessionId);
-      engine.setModel(sessionId, model);
+      const result = await engine.setModel(sessionId, model);
+      const outcome = typeof result === 'boolean' ? { ok: result, applied: engine.appliesNow } : result;
+      if (!outcome.ok) {
+        // The agent refused (unknown model, not logged in, unreachable): say so
+        // instead of reporting a switch that never happened.
+        throw new AppError(outcome.error || 'The agent did not accept the model switch.', {
+          code: 'MODEL_SWITCH_FAILED',
+          statusCode: 502,
+        });
+      }
       if (model === 'default') {
         return { ...(await this.resolveSessionModel(harness, sessionId)), applied: false };
       }
       return {
-        provider: harness, sessionId, model, modelId: null, effort: null, source: 'pending', applied: engine.appliesNow,
+        provider: harness, sessionId, model, modelId: null, effort: null, source: 'pending',
+        applied: outcome.applied ?? engine.appliesNow,
       };
     },
   };

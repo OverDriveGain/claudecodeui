@@ -51,6 +51,7 @@ import { createNormalizedMessage } from '../shared/utils.js';
 
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
+import { createHeldPicks } from './held-picks.js';
 
 const VB_PREFIX = 'vbs_';
 const REGISTRY_DIR = () =>
@@ -1002,7 +1003,7 @@ async function ensureAttached(parsed, entry) {
 // ── active model ─────────────────────────────────────────────────────────────
 
 /** Composer picks not yet reported by the session. */
-const pickedVbModels = new Map();
+const pickedVbModels = createHeldPicks(CACHE_DIR);
 
 const aliasOf = (cfg) => {
   const alias = cfg?.config?.activeModel?.alias;
@@ -1037,9 +1038,14 @@ async function readSessionModel(parsed) {
  */
 export async function getVbActiveModel(sessionId) {
   const parsed = parseVbId(sessionId);
-  if (!parsed || parsed.session === 'none' || !registration(parsed.agent)) return null;
-  const seen = await readSessionModel(parsed).catch(() => null);
+  if (!parsed || !registration(parsed.agent)) return null;
   const picked = pickedVbModels.get(sessionId) || null;
+  // No session yet: nothing to read, but a pick held for the first turn is
+  // still the answer (it used to read as "unknown", so the picker forgot it).
+  if (parsed.session === 'none') {
+    return picked ? { model: picked.model, modelId: null, source: 'pending' } : null;
+  }
+  const seen = await readSessionModel(parsed).catch(() => null);
   if (picked && picked.model !== seen) return { model: picked.model, modelId: null, source: 'pending' };
   if (picked) pickedVbModels.delete(sessionId);
   return seen ? { model: seen, modelId: seen, source: 'agent' } : null;
@@ -1061,21 +1067,29 @@ async function writeSessionModel(parsed, { model, effort }) {
  * attached gets it right before its next turn. Reads 'pending' until reported.
  * Consumer: providers live-harness / provider-models services.
  */
-export function setVbSessionModel(sessionId, model) {
+export async function setVbSessionModel(sessionId, model) {
   const parsed = parseVbId(sessionId);
-  if (!parsed) return false;
+  if (!parsed) return { ok: false, error: 'Not a Vibe agent session.' };
   if (!model || model === 'default') {
     pickedVbModels.delete(sessionId);
-    return true;
+    return { ok: true, applied: false };
+  }
+  // Only the attached session can be written now; any other one takes the
+  // pick right before its next turn (held, `applied: false`).
+  if (parsed.session === 'none' || connState(parsed.agent).attached !== parsed.session) {
+    pickedVbModels.set(sessionId, { model, at: Date.now() });
+    return { ok: true, applied: false };
+  }
+  // Resolve once the agent answered: a refused write used to be reported as
+  // applied and only logged.
+  try {
+    await writeSessionModel(parsed, { model });
+  } catch (err) {
+    console.warn('[vb] model switch failed', { sessionId, error: err.message });
+    return { ok: false, error: `The Vibe agent did not accept the model: ${err.message}` };
   }
   pickedVbModels.set(sessionId, { model, at: Date.now() });
-  if (parsed.session !== 'none' && connState(parsed.agent).attached === parsed.session) {
-    void writeSessionModel(parsed, { model }).catch((err) => {
-      console.warn('[vb] model switch failed', { sessionId, error: err.message });
-      pickedVbModels.delete(sessionId);
-    });
-  }
-  return true;
+  return { ok: true, applied: true };
 }
 
 /**
@@ -1231,6 +1245,11 @@ async function startOrQueue(parsed, entry, command, key) {
   if (res?.turn?.id) entry.activeTurnId = res.turn.id;
 }
 
+// A client that is still on the agent's placeholder id (`…_none`) after its
+// first turn must continue THAT session: starting another one per message
+// split the conversation and lost its context. placeholder id → real id.
+const vbPlaceholderTargets = new Map();
+
 /**
  * Send one user turn to the agent's session. Idle → `turn/start`; a running
  * turn (or a pending queue) → `session/turn/enqueue`, so the message runs as
@@ -1268,13 +1287,16 @@ export async function driveVbSession({ ws, sessionId, command, model: sentModel,
       // Registered agent with no session yet: create one and drive it. The GUI
       // stays on the placeholder id for this turn; the roster leaf rotates to
       // the real session on its next refresh.
-      const vibeId = await createVibeSession(reg);
+      const knownVibeId = vbPlaceholderTargets.get(sessionId);
+      const vibeId = knownVibeId || await createVibeSession(reg);
       if (!vibeId) { fail('The agent could not start a session.'); notifyEntry.turnNotify = null; return; }
+      vbPlaceholderTargets.set(sessionId, vibeId);
       const realId = makeVbId(parsed.agent, vibeId);
       activeVbSessions.set(realId, notifyEntry); // live frames keyed by the real id reach this writer
       connState(parsed.agent).sessions.add(realId);
       target = parseVbId(realId);
       if (ws) ws.send(createNormalizedMessage({ kind: 'session_created', newSessionId: realId, sessionId, provider: PROVIDER }));
+      if (knownVibeId) await ensureAttached(target, notifyEntry);
     } else {
       await ensureAttached(target, notifyEntry);
     }
