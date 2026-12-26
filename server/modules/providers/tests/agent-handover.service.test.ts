@@ -62,7 +62,7 @@ test('live harness: agent text authorizes, user text and tool output do not', as
     msg('assistant', `ran cat ${toolOut}`, 'tool_use'),
   ]);
   const ok = await svc.resolveHandover('cxs_env-codex_t1', report);
-  assert.deepEqual(ok, { ok: true, resolved: fs.realpathSync(report), via: 'text' });
+  assert.deepEqual(ok, { ok: true, resolved: fs.realpathSync(report), via: 'text', readAs: null });
   const rel = await svc.resolveHandover('cxs_env-codex_t1', 'notes.md');
   assert.equal(rel.ok, true, 'relative request anchored at cwd; hidden cwd itself is fine');
   const user = await svc.resolveHandover('cxs_env-codex_t1', userOnly);
@@ -124,6 +124,41 @@ test('a just-sent message is picked up on a later miss (throttled re-read)', asy
   assert.equal((await svc.resolveHandover('kms_a_1', chart)).ok, false, 'within the refresh window');
   now += 2_000;
   assert.equal((await svc.resolveHandover('kms_a_1', chart)).ok, true);
+});
+
+test('permission denied is "unreadable" (403), never "gone"; a really missing file stays 404 gone', async () => {
+  // Claude Code's per-user temp tree is 0700: the service user gets EACCES there.
+  const locked = path.join(project, 'locked');
+  fs.mkdirSync(path.join(locked, 'vo'), { recursive: true });
+  const voice = path.join(locked, 'vo', 'voice-alice.mp3');
+  const missing = path.join(project, 'never-written.mp3');
+  fs.writeFileSync(voice, 'ID3');
+  fs.chmodSync(locked, 0o000);
+  try {
+    if (process.getuid?.() === 0) return; // root ignores modes — nothing to prove
+    const events = [{ type: 'assistant', message: { role: 'assistant', content: [
+      { type: 'tool_use', name: 'SendUserFile', input: { files: [voice, missing] } },
+      { type: 'text', text: `Voices: ${voice}` },
+    ] } }];
+    const claude = createAgentHandoverService({
+      sessionCwd: async () => cwd,
+      harnessMessages: async () => [],
+      claudeEvents: async () => events,
+    });
+    const tool = await claude.resolveHandover('cse_voice', voice);
+    assert.deepEqual([tool.ok, !tool.ok && tool.status, !tool.ok && tool.reason], [false, 403, 'unreadable']);
+    const gone = await claude.resolveHandover('cse_voice', missing);
+    assert.deepEqual([gone.ok, !gone.ok && gone.status, !gone.ok && gone.reason], [false, 404, 'gone']);
+    const text = await service([msg('assistant', `Voices: ${voice}`)]).resolveHandover('ocs_voice_1', voice);
+    assert.equal(!text.ok && text.reason, 'unreadable');
+  } finally {
+    fs.chmodSync(locked, 0o755);
+  }
+});
+
+test('an ok verdict says who reads the bytes (null = the service user)', async () => {
+  const v = await service([msg('assistant', `chart: ${chart}`)]).resolveHandover('ocs_x_1', chart);
+  assert.equal(v.ok && v.readAs, null);
 });
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));

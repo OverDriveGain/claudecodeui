@@ -14,11 +14,16 @@
 // outside the agent's own cwd (~/.ssh, ~/.config, .env, .git), no system trees
 // (/proc /sys /dev /run /etc /boot /root /var), no key/secret file names, and
 // the file must belong to the same linux user that runs the agent.
+//
+// Disk access goes AS the agent's linux user where the service user cannot see
+// (its /home, and Claude Code's 0700 per-user temp tree /tmp/claude-<uid>/ with
+// the session scratchpad); `readAs` in an ok verdict tells the byte server who.
+// Permission denied is reported as `unreadable`, never as `gone`.
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { existsAsUser, isDirAsUser, ownerForPath, resolvePathAsUser } from '@/modules/mymu/index.js';
+import { ownerForPath, readerForAgentPath, resolvePathAsUser, statKindAsUser } from '@/modules/mymu/index.js';
 import { getSessionEventsCached } from '@/remote-control/rc-client.js';
 import { resolveLocalSession } from '@/services/local-sessions.js';
 import { getRemoteAgentCwd } from '@/services/rc.service.js';
@@ -34,10 +39,10 @@ const MAX_CACHED_SESSIONS = 500;
 const SYSTEM_TREES = ['/proc', '/sys', '/dev', '/run', '/etc', '/boot', '/root', '/var'];
 const SECRET_NAME_RE = /(\.(pem|key|p12|pfx|kdbx|keystore|jks|gpg|asc)$)|(^id_(rsa|dsa|ecdsa|ed25519))|secret|credential/i;
 
-type HandoverRefusal = 'not_handed_over' | 'sensitive_path' | 'not_a_file' | 'other_user' | 'gone';
+type HandoverRefusal = 'not_handed_over' | 'sensitive_path' | 'not_a_file' | 'other_user' | 'unreadable' | 'gone';
 
 type HandoverVerdict =
-  | { ok: true; resolved: string; via: 'tool' | 'text' }
+  | { ok: true; resolved: string; via: 'tool' | 'text'; readAs: string | null }
   | { ok: false; status: 403 | 404; reason: HandoverRefusal; error: string; resolved: string };
 
 type NamedPaths = { tool: Set<string>; text: Set<string> };
@@ -56,6 +61,7 @@ const REFUSAL_TEXT: Record<HandoverRefusal, string> = {
   sensitive_path: 'This file is in a protected location (hidden, system or key/secret file) and cannot be shared from chat text',
   not_a_file: 'Only regular files can be shared',
   other_user: 'This file belongs to a different user than the agent',
+  unreadable: 'The file exists but cannot be read (permission denied)',
   gone: 'File no longer on disk',
 };
 
@@ -193,7 +199,28 @@ function sensitiveReason(p: string, cwd: string | null): HandoverRefusal | null 
   // bases are often dot-dirs like .environment-codex-agent).
   const tail = cwd && inside(p, cwd) ? path.relative(cwd, p) : p;
   if (hasHiddenSegment(tail)) return 'sensitive_path';
-  if (ownerForPath(p) !== ownerForPath(cwd)) return 'other_user';
+  const agentUser = ownerForPath(cwd);
+  if (readerForAgentPath(p, agentUser) !== agentUser) return 'other_user';
+  return null;
+}
+
+/** Disk verdict for `p`, stat-ed as `reader` (null = the service user): null when it is a regular file. */
+async function diskRefusal(p: string, reader: string | null, requireFile: boolean): Promise<HandoverRefusal | null> {
+  let kind: 'file' | 'dir' | 'other' | 'missing' | 'denied';
+  if (reader) {
+    kind = await statKindAsUser(reader, p);
+  } else {
+    try {
+      const st = await fsPromises.stat(p);
+      kind = st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other';
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      kind = code === 'EACCES' || code === 'EPERM' ? 'denied' : 'missing';
+    }
+  }
+  if (kind === 'missing') return 'gone';
+  if (kind === 'denied') return 'unreadable';
+  if (requireFile && kind !== 'file') return 'not_a_file';
   return null;
 }
 
@@ -201,31 +228,23 @@ function sensitiveReason(p: string, cwd: string | null): HandoverRefusal | null 
 async function checkTextHandover(resolved: string, cwd: string | null): Promise<HandoverVerdict> {
   const pre = sensitiveReason(resolved, cwd);
   if (pre) return refuse(pre, resolved);
-  const owner = ownerForPath(resolved);
+  const agentUser = ownerForPath(cwd);
+  const reader = readerForAgentPath(resolved, agentUser);
+  const disk = await diskRefusal(resolved, reader, true);
+  if (disk) return refuse(disk, resolved);
   let real: string;
   let realCwd = cwd;
-  if (owner) {
-    if (!(await existsAsUser(owner, resolved))) return refuse('gone', resolved);
-    if (await isDirAsUser(owner, resolved)) return refuse('not_a_file', resolved);
-    try { real = await resolvePathAsUser(owner, resolved); } catch { return refuse('gone', resolved); }
-    if (cwd) realCwd = await resolvePathAsUser(owner, cwd).catch(() => cwd);
+  if (reader) {
+    try { real = await resolvePathAsUser(reader, resolved); } catch { return refuse('unreadable', resolved); }
+    if (cwd) realCwd = await resolvePathAsUser(reader, cwd).catch(() => cwd);
   } else {
-    let st;
-    try { st = await fsPromises.stat(resolved); } catch { return refuse('gone', resolved); }
-    if (!st.isFile()) return refuse('not_a_file', resolved);
     try { real = await fsPromises.realpath(resolved); } catch { return refuse('gone', resolved); }
     if (cwd) realCwd = await fsPromises.realpath(cwd).catch(() => cwd);
   }
   // A symlink may point anywhere: re-apply the rules to where it lands.
   const post = real === resolved ? null : sensitiveReason(real, realCwd);
   if (post) return refuse(post, resolved);
-  return { ok: true, resolved: real, via: 'text' };
-}
-
-async function existsForServe(resolved: string): Promise<boolean> {
-  const owner = ownerForPath(resolved);
-  if (owner) return existsAsUser(owner, resolved);
-  try { await fsPromises.access(resolved); return true; } catch { return false; }
+  return { ok: true, resolved: real, via: 'text', readAs: readerForAgentPath(real, agentUser) };
 }
 
 async function defaultSessionCwd(sessionId: string): Promise<string | null> {
@@ -315,7 +334,9 @@ export function createAgentHandoverService(overrides: Partial<AgentHandoverDeps>
       }
       if (!via) return refuse('not_handed_over', resolved);
       if (via === 'tool') {
-        return (await existsForServe(resolved)) ? { ok: true, resolved, via } : refuse('gone', resolved);
+        const readAs = readerForAgentPath(resolved, ownerForPath(entry!.cwd));
+        const disk = await diskRefusal(resolved, readAs, false);
+        return disk ? refuse(disk, resolved) : { ok: true, resolved, via, readAs };
       }
       return checkTextHandover(resolved, entry!.cwd);
     },

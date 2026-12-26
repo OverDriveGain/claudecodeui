@@ -245,11 +245,12 @@ function requireFederationToken(req, res, next) {
  * support (video/audio seeking). Shared by the user-facing byte route and the
  * federation peer endpoint. `resolved` must already be jail-checked.
  */
-async function serveFileBytes(req, res, resolved) {
+async function serveFileBytes(req, res, resolved, readAs) {
     // One-instance-per-host: a path in a mapped FOREIGN linux user's home is
     // read AS that user (sudo). Whole-buffer serve — no Range — which is fine
     // for previews/downloads; same-user paths keep the streaming path below.
-    const crossUser = ownerForPath(resolved);
+    // `readAs` (agent hand-overs) also covers the agent's 0700 Claude temp tree.
+    const crossUser = readAs !== undefined ? readAs : ownerForPath(resolved);
     if (crossUser) {
         try {
             const bytes = await readFileAsUser(crossUser, resolved);
@@ -334,7 +335,7 @@ async function serveHandoverVerdict(req, res, verdict) {
     const name = path.basename(verdict.resolved);
     const asciiName = name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
     res.setHeader('Content-Disposition', `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(name)}`);
-    await serveFileBytes(req, res, verdict.resolved);
+    await serveFileBytes(req, res, verdict.resolved, verdict.readAs ?? null);
 }
 
 // ── Peer-serving endpoints (this host answers for its OWN local sessions) ────
@@ -645,7 +646,7 @@ app.get('/api/projects/:projectId/files/content', authenticateToken, mymuFileCon
 // text hand-overs. Never authorized from user-authored text.
 //
 // Status contract: 200/206 bytes; 400 bad request; 403 {reason: not_handed_over
-// | sensitive_path | not_a_file | other_user}; 404 {reason: agent_not_found |
+// | sensitive_path | not_a_file | other_user | unreadable}; 404 {reason: agent_not_found |
 // gone}; 502 peer unreachable (cross-host Claude agent).
 app.get('/api/projects/:projectId/delivered-file', authenticateToken, async (req, res) => {
     try {

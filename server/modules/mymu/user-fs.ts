@@ -78,6 +78,44 @@ export function ownerForPath(p: string | null | undefined): string | null {
   return mappedForeignUsers().includes(candidate) ? candidate : null;
 }
 
+let passwdCache: { at: number; uids: Map<string, number> } | null = null;
+
+/** Numeric uid of a local linux user from /etc/passwd (cached), or null. */
+function uidOfUser(user: string): number | null {
+  const now = Date.now();
+  if (!passwdCache || now - passwdCache.at >= 60_000) {
+    const uids = new Map<string, number>();
+    try {
+      for (const line of fs.readFileSync('/etc/passwd', 'utf8').split('\n')) {
+        const [name, , uid] = line.split(':');
+        if (name && uid && /^\d+$/.test(uid)) uids.set(name, Number(uid));
+      }
+    } catch { /* no passwd → no temp-tree mapping */ }
+    passwdCache = { at: now, uids };
+  }
+  return passwdCache.uids.get(user) ?? null;
+}
+
+/**
+ * The linux user to read an agent's file as. Consumed by
+ * providers/agent-handover.service.ts (delivered-file): a /home/<user> path
+ * goes to its owner (ownerForPath); otherwise, for an agent run by a mapped
+ * FOREIGN user (`agentUser` = ownerForPath of its cwd), the Claude Code
+ * per-user temp tree /tmp/claude-<that user's uid>/ (0700, where the session
+ * scratchpad lives) is read as that same user. Never another user, never root;
+ * null = plain fs as the service user.
+ */
+export function readerForAgentPath(p: string, agentUser: string | null): string | null {
+  const home = ownerForPath(p);
+  if (home || !agentUser) return home;
+  if (!mappedForeignUsers().includes(agentUser)) return null;
+  const uid = uidOfUser(agentUser);
+  if (uid == null) return null;
+  const tree = `/tmp/claude-${uid}`;
+  const resolved = path.resolve(p);
+  return resolved === tree || resolved.startsWith(`${tree}/`) ? agentUser : null;
+}
+
 function sudoArgs(user: string, argv: string[]): string[] {
   if (!SAFE_USER_RE.test(user)) throw new Error(`unsafe user: ${user}`);
   return ['-n', '-u', user, '--', ...argv];
@@ -270,6 +308,35 @@ export async function existsAsUser(user: string, filePath: string): Promise<bool
     return true;
   } catch {
     return false;
+  }
+}
+
+/** Outcome of stat-ing a path as some user; `denied` = EACCES/EPERM, kept apart from `missing`. */
+export type PathKind = 'file' | 'dir' | 'other' | 'missing' | 'denied';
+
+const STAT_KIND_SRC = `
+import os, stat, sys
+try:
+    m = os.stat(sys.argv[1]).st_mode
+    print('file' if stat.S_ISREG(m) else 'dir' if stat.S_ISDIR(m) else 'other')
+except (FileNotFoundError, NotADirectoryError):
+    print('missing')
+except PermissionError:
+    print('denied')
+`;
+
+/**
+ * Stat a path as the owning user (follows symlinks). Consumed by
+ * providers/agent-handover.service.ts so a delivered-file refusal can say
+ * "permission denied" instead of "gone". A failure of the sudo/su seam itself
+ * reports `denied` — the file could not be read, not proven missing.
+ */
+export async function statKindAsUser(user: string, filePath: string): Promise<PathKind> {
+  try {
+    const out = String(await runAsUser(user, ['python3', '-c', STAT_KIND_SRC, filePath])).trim();
+    return (['file', 'dir', 'other', 'missing', 'denied'] as const).find((k) => k === out) ?? 'denied';
+  } catch {
+    return 'denied';
   }
 }
 
@@ -487,6 +554,22 @@ cfg = os.environ.get('CLAUDE_CONFIG_DIR')
 # that lives inside THIS user's home, never another user's registry.
 if cfg and os.path.realpath(cfg).startswith(home + os.sep):
     dirs.append(os.path.join(cfg, 'sessions'))
+# The user's own live claude processes may run with a relocated config root
+# (CLAUDE_CONFIG_DIR) that sudo/su never sees: read it from their environ
+# (only this user's processes are readable), same in-home rule.
+for env_path in glob.glob('/proc/[0-9]*/environ'):
+    try:
+        if os.stat(env_path).st_uid != os.getuid():
+            continue
+        with open(env_path, 'rb') as fh:
+            env = fh.read().split(b'\\0')
+    except Exception:
+        continue
+    for kv in env:
+        if kv.startswith(b'CLAUDE_CONFIG_DIR='):
+            c = kv[len(b'CLAUDE_CONFIG_DIR='):].decode('utf-8', 'replace')
+            if c and os.path.realpath(c).startswith(home + os.sep):
+                dirs.append(os.path.join(c, 'sessions'))
 dirs.append(os.path.expanduser('~/.claude/sessions'))
 seen = set()
 files = []
