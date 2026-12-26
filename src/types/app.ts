@@ -96,6 +96,10 @@ export interface Project {
   // worker_status==='running' on the relay — the agent is mid-turn. Drives the
   // sidebar running dot, exactly like claude.ai/code.
   remoteRunning?: boolean;
+  // true = the agent runs on the host that listed it (its handed-over files and
+  // uploads work through that host); false = listed only via the shared relay.
+  // Absent on older servers. Drives the multi-host dedupe in useProjectsState.
+  remoteLocal?: boolean;
   // Owning claude.ai account label — present only when >1 account is configured
   // (RC_ACCOUNTS). Used to badge which login the agent belongs to.
   remoteAccount?: string;

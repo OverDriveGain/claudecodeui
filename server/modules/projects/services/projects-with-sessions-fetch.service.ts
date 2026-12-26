@@ -8,7 +8,7 @@ import { sessionSynchronizerService } from '@/modules/providers/index.js';
 import { WS_OPEN_STATE, connectedClients } from '@/modules/websocket/index.js';
 import type { RealtimeClientConnection } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
-import { remoteProjectId, listRemoteAgents } from '@/services/rc.service.js';
+import { remoteProjectId, listRemoteAgents, isAgentHostedHere } from '@/services/rc.service.js';
 import { currentAgentAllow, currentAgentDeny, currentLinuxUser, isNameAllowedFor, isNameDeniedFor, isPathOwnedByLinuxUser } from '@/services/user-context.js';
 
 type SessionSummary = {
@@ -46,6 +46,9 @@ export type ProjectListItem = {
   remoteSessionId?: string;
   remoteConnected?: boolean;
   remoteRunning?: boolean;
+  // true = the agent runs on THIS host (handed-over files + uploads work here);
+  // false = listed only through the shared relay, it runs on another host.
+  remoteLocal?: boolean;
   // Owning claude.ai account label — set only when >1 account is configured, so the
   // sidebar can badge which login an agent belongs to.
   remoteAccount?: string;
@@ -323,6 +326,7 @@ export async function getProjectsWithSessions(
         remoteSessionId: agent.id,
         remoteConnected: agent.connected,
         remoteRunning: agent.running,
+        remoteLocal: isAgentHostedHere(agent.id),
         remoteAccount: agent.account,
         // 'identity' = named by a fresh agent-identity binding; 'title' = relay session title.
         remoteNameSource: agent.nameSource ?? 'title',

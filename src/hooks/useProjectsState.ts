@@ -139,9 +139,13 @@ const dedupeAgainstPrimary = (combined: Project[]): Project[] => {
   // ONE winner per live session id, chosen by precedence:
   //   1. the copy from the agent's admin-ASSIGNED host (routing follows it) —
   //      sends and file landing then go to the machine the agent runs on;
-  //   2. the primary (untagged) copy;
-  //   3. the first peer copy, deterministically.
-  // Rule 3 matters: the same session can arrive from TWO connected peer hosts
+  //   2. a copy whose server reports the agent runs on ITS host
+  //      (`remoteLocal`) — primary first. The same claude.ai login lists an
+  //      agent on every host; only the host it runs on can serve its handed-over
+  //      files and land uploads, so a signed-in account there wins automatically;
+  //   3. the primary (untagged) copy;
+  //   4. the first peer copy, deterministically.
+  // Rule 4 matters: the same session can arrive from TWO connected peer hosts
   // with no primary copy at all (e.g. two domains of one deployment, or two
   // same-account hosts). The old peer-vs-primary-only rule let both peer
   // copies through — duplicate rows sharing one `remote:<sid>` React key,
@@ -161,6 +165,8 @@ const dedupeAgainstPrimary = (combined: Project[]): Project[] => {
       const assigned = assignedHostFor(agentDisplayKey(p));
       return h !== null && !!assigned && keyMatchesHostUrl(h, assigned);
     });
+    winner ??= copies.find((p) => p.remoteLocal === true && projectHostUrl(p) === null);
+    winner ??= copies.find((p) => p.remoteLocal === true);
     winner ??= copies.find((p) => projectHostUrl(p) === null);
     winner ??= copies[0];
     winners.set(sid, winner);
@@ -621,8 +627,9 @@ export function useProjectsState({
             return h === null || connected.has(h);
           }),
         );
-        // Register ownership AFTER dedupe so a session visible via the primary
-        // account never routes to a peer host.
+        // Register ownership AFTER dedupe so every session routes to the host of
+        // the copy that won (assigned host, else the host that runs the agent,
+        // else the primary).
         for (const host of remoteHostList) {
           const segment = kept.filter((p) => projectHostUrl(p) === host.key);
           registerHostOwnership(host.key, segment.map((p) => p.projectId), allSessionIdsOf(segment));

@@ -50,7 +50,7 @@ import {
   getVbAccountErrors,
 } from '@/remote-control/vb-client.js';
 import { currentAgentAllow, currentAgentDeny } from '@/services/user-context.js';
-import { resolveLocalSessionCwd } from '@/services/local-sessions.js';
+import { resolveLocalSession, resolveLocalSessionCwd } from '@/services/local-sessions.js';
 import { getAgentIdentity } from '@/modules/agent-identity/index.js';
 
 // Paging the whole fleet is heavier than a single request. The roster itself
@@ -428,6 +428,30 @@ export async function getRemoteAgentCwd(sessionId: string): Promise<string | nul
     return (await getSessionCwd(sessionId)) || null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * True when the live agent behind `sessionId` runs on THIS host, so its handed-over
+ * files (delivered-file) and the user's uploads are served from this host's own
+ * disk. Same resolution those two paths use: a live-harness id (ocs_/cxs_/kms_/vbs_
+ * — those rosters come only from this host's registrations) or a Claude session in
+ * this host's session registries, foreign-user tenants included. false = the agent
+ * is listed here only through the shared claude.ai relay and runs elsewhere (a peer
+ * may still forward its delivered files, but uploads cannot land). Cheap: the
+ * registry read is cached. Consumer: projects module — `remoteLocal` on
+ * /api/projects agent rows and `local` on /api/projects/agent-status, which the
+ * app and the web client use to route an agent to the account whose host runs it.
+ */
+export function isAgentHostedHere(sessionId: string): boolean {
+  if (!sessionId) return false;
+  if (isOcSessionId(sessionId) || isCxSessionId(sessionId) || isKmSessionId(sessionId) || isVbSessionId(sessionId)) {
+    return true;
+  }
+  try {
+    return resolveLocalSession(sessionId) !== null;
+  } catch {
+    return false;
   }
 }
 

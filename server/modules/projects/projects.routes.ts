@@ -10,7 +10,7 @@ import { applyLegacyStarredProjectIds, toggleProjectStar } from '@/modules/proje
 // MYMU
 import { isLockdownEnabled, startAgentForTenant, TenantExecError } from '@/modules/mymu/index.js';
 // MYMU: live relay agents roster (FORK.md S1)
-import { listRemoteAgents, listAccountErrors } from '@/services/rc.service.js';
+import { listRemoteAgents, listAccountErrors, isAgentHostedHere } from '@/services/rc.service.js';
 // MYMU
 import { userHiddenAgentsDb } from '@/modules/database/index.js';
 
@@ -122,15 +122,16 @@ router.get(
 
 
 // MYMU: Lightweight live status for remote-control agents — { id, running,
-// connected } per connected agent. Cheap (rc.service cache), polled every few
+// connected, local } per connected agent. Cheap (rc.service cache), polled every few
 // seconds by clients to drive the running dot. Never throws.
 router.get(
   '/agent-status',
   asyncHandler(async (_req, res) => {
-    let agents: Array<{ id: string; running: boolean; connected: boolean }> = [];
+    let agents: Array<{ id: string; running: boolean; connected: boolean; local: boolean }> = [];
     try {
       const list = await listRemoteAgents();
-      agents = list.map((a) => ({ id: a.id, running: a.running, connected: a.connected }));
+      // `local` (additive): the agent runs on THIS host — see isAgentHostedHere.
+      agents = list.map((a) => ({ id: a.id, running: a.running, connected: a.connected, local: isAgentHostedHere(a.id) }));
     } catch {
       agents = [];
     }
