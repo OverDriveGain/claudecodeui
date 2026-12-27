@@ -52,6 +52,7 @@ import { createNormalizedMessage } from '../shared/utils.js';
 import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { createHeldPicks } from './held-picks.js';
+import { recordAgentLimit } from '@/modules/agent-activity/index.js';
 import { rememberPlaceholderTarget, resolvePlaceholderId } from './placeholder-targets.js';
 
 const VB_PREFIX = 'vbs_';
@@ -764,6 +765,14 @@ function handleSessionNotification(sessionId, entry, method, params) {
       if (!entry.turnOpen) return; // already closed (e.g. a repeat)
       entry.turnOpen = false;
       const failed = turn.status === 'failed';
+      // The provider account ran out of credit: a limit with no reset time,
+      // lifted by the next turn that succeeds. The message did reach the agent.
+      if (failed && turn.error?.code === 'usage_limit') {
+        recordAgentLimit(sessionId, { kind: 'credit' });
+        emitFrame(entry, createNormalizedMessage({ kind: 'status', sendState: 'failed', reason: 'usage_limit', sessionId, provider: PROVIDER }));
+      } else if (turn.status === 'completed') {
+        recordAgentLimit(sessionId, null);
+      }
       if (failed) {
         emitFrame(entry, createNormalizedMessage({
           kind: 'error', sessionId, provider: PROVIDER,

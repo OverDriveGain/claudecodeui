@@ -31,6 +31,7 @@ import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 import { createHeldPicks } from './held-picks.js';
+import { recordAgentTodos } from '@/modules/agent-activity/index.js';
 
 const OC_PREFIX = 'ocs_';
 const REGISTRY_DIR = () =>
@@ -555,6 +556,10 @@ function handleOcEvent(agentName, ev) {
     const part = props.part || {};
     entry.partTypes.set(part.id, { type: part.type, role: entry.roleByMessage?.get(part.messageID) });
     markDirty(sessionId);
+    // The agent's task list (todowrite): its input is the whole list.
+    if (part.type === 'tool' && part.tool === 'todowrite' && Array.isArray(part.state?.input?.todos)) {
+      recordAgentTodos(sessionId, part.state.input.todos.map((t) => ({ text: String(t?.content ?? ''), status: String(t?.status ?? '') })));
+    }
     const frames = entry.normalize ? entry.normalize({ info: entry.lastInfoByMessage?.get(part.messageID), part }, sessionId) : [];
     for (const frame of frames) emitFrame(entry, frame);
     entry.turnOpen = true;

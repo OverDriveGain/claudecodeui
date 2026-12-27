@@ -801,6 +801,8 @@ export function useSessionStore() {
   };
 
   const appendRealtime = useCallback((sessionId: string, msg: NormalizedMessage) => {
+    // An `activity` frame is a state snapshot (agentActivityStore), not a message.
+    if ((msg as { kind?: string }).kind === 'activity') return;
     const slot = getSlot(sessionId);
     const normalizedMessage =
       msg.sessionId === sessionId

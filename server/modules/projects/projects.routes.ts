@@ -12,6 +12,7 @@ import { isLockdownEnabled, startAgentForTenant, TenantExecError } from '@/modul
 // MYMU: live relay agents roster (FORK.md S1)
 import { listRemoteAgents, listAccountErrors, isAgentHostedHere } from '@/services/rc.service.js';
 import { withPlaceholderAliases } from '@/remote-control/placeholder-targets.js';
+import { getAgentActivitySummary } from '@/modules/agent-activity/index.js';
 import { getAgentTokenUsage } from '@/modules/agent-tokens/index.js';
 // MYMU
 import { userHiddenAgentsDb } from '@/modules/database/index.js';
@@ -147,7 +148,7 @@ router.get(
     // Context meter: `usedTokens` and `contextWindow` are on EVERY entry (null =
     // not known). A client reads "key present" as "this server keeps the count",
     // so it need not fetch history per agent to learn it. In-memory lookup only.
-    const withTokens = agents.map((a) => ({ ...a, ...getAgentTokenUsage(a.id) }));
+    const withTokens = agents.map((a) => ({ ...a, ...getAgentTokenUsage(a.id), ...getAgentActivitySummary(a.id) }));
     // A client still on an agent's placeholder id finds its agent too.
     res.json({ agents: withPlaceholderAliases(withTokens), accountErrors });
   }),

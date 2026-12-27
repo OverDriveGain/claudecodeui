@@ -39,6 +39,8 @@ import PermissionRequestsBanner from './PermissionRequestsBanner';
 import QueuedMessageCard from './QueuedMessageCard';
 import TokenUsageSummary from './TokenUsageSummary';
 import ComposerModelMenu from './ComposerModelMenu';
+import AgentActivityPanel from './AgentActivityPanel';
+import { isLiveAgentSessionId } from '../../../../utils/liveAgents';
 import ComposerPermissionMenu from './ComposerPermissionMenu';
 
 interface MentionableFile {
@@ -70,6 +72,9 @@ interface ChatComposerProps {
   availablePermissionModes: (PermissionMode | string)[];
   onSelectPermissionMode: (mode: PermissionMode | string) => void;
   providerLabel: string;
+  /** Open session and its provider, for the live-agent activity strip. */
+  activitySessionId?: string | null;
+  activityProvider?: string;
   effort: string;
   availableEffortOptions: NonNullable<ProviderModelOption['effort']>['values'];
   onSelectEffort: (effort: string) => void;
@@ -136,6 +141,8 @@ export default function ChatComposer({
   availablePermissionModes,
   onSelectPermissionMode,
   providerLabel,
+  activitySessionId,
+  activityProvider,
   effort,
   availableEffortOptions,
   onSelectEffort,
@@ -287,6 +294,10 @@ export default function ChatComposer({
             handleGrantToolPermission={handleGrantToolPermission}
           />
         </div>
+      )}
+
+      {isLiveAgentSessionId(activitySessionId) && (
+        <AgentActivityPanel sessionId={activitySessionId ?? null} provider={activityProvider ?? 'claude'} />
       )}
 
       {queuedDraft && (

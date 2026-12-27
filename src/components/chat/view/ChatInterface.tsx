@@ -435,6 +435,8 @@ function ChatInterface({
           availablePermissionModes={availablePermissionModes}
           onSelectPermissionMode={(mode) => selectPermissionMode(mode as PermissionMode)}
           providerLabel={selectedProviderLabel}
+          activitySessionId={currentSessionId || selectedSession?.id || null}
+          activityProvider={provider}
           effort={currentProviderEffort}
           availableEffortOptions={currentProviderEffortOptions}
           onSelectEffort={handleSelectComposerEffort}

@@ -43,14 +43,12 @@ export const isLiveAgentSessionId = (sessionId: string | null | undefined): bool
 );
 
 /**
- * Whether a reasoning-effort pick reaches this session. Relay (claude) agents
- * have no per-turn effort control — only their own terminal sets it — so the
- * composer must not offer a picker that would silently do nothing.
+ * Whether a reasoning-effort pick reaches this session. Every kind takes one:
+ * a relay (claude) agent applies it to the running agent at once (server
+ * 1.37.54), the other live harnesses with their next turn, app sessions per
+ * message. Kept as a function so a future kind without effort has one place.
  */
-export const sessionAcceptsEffort = (sessionId: string | null | undefined): boolean => {
-  const liveProvider = liveAgentProviderOf(sessionId);
-  return liveProvider === null || liveProvider !== 'claude';
-};
+export const sessionAcceptsEffort = (_sessionId: string | null | undefined): boolean => true;
 
 /** True for harnesses that only exist as live agents (no local runtime, settings or login here). */
 export const isLiveHarnessProvider = (provider: unknown): provider is LiveHarnessProvider => (

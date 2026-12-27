@@ -18,6 +18,7 @@ import {
 import { isAgentCaptureAllowed } from './services/rc.service.js';
 import { landAttachments, fileReferralText } from './services/incoming-files.js';
 import { createNormalizedMessage } from './shared/utils.js';
+import { resolveTurnEffort, watchAgentActivity } from './modules/agent-activity/index.js';
 import { makeTurnCompleteNotifier, resolveAgentTitle } from './rc-channel.js';
 
 export { isVbSessionId };
@@ -76,6 +77,7 @@ export async function queryVbChannel(command, options, writer) {
   // agent name in its id.
   const agentTitle = (await resolveAgentTitle(sessionId)) || parseVbId(sessionId)?.agent || null;
   const driverUserId = writer && writer.userId != null ? writer.userId : null;
+  watchAgentActivity(sessionId, writer, 'vibe');
   return driveVbSession({
     ws: writer,
     sessionId,
@@ -83,7 +85,7 @@ export async function queryVbChannel(command, options, writer) {
     command: outCommand,
     // Composer picks → the session's settings (model, thinking effort).
     model: pickOption(opts.model),
-    effort: pickOption(opts.effort),
+    effort: resolveTurnEffort(sessionId, pickOption(opts.effort)),
   });
 }
 
@@ -92,6 +94,7 @@ export async function subscribeVbChannel(sessionId, writer) {
   if (!sessionId || !(await isAgentCaptureAllowed(sessionId))) return;
   try {
     await attachVbSession(sessionId, writer);
+    watchAgentActivity(sessionId, writer, 'vibe');
   } catch {
     // server unreachable — history still renders from the MyMu-side cache;
     // the live mirror resumes on the next open or send.

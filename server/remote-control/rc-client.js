@@ -38,6 +38,12 @@ import WebSocket from 'ws';
 
 import { createNormalizedMessage } from '@/shared/utils.js';
 import { observeAgentEvent } from '@/modules/agent-tokens/index.js';
+import {
+  getAgentActivity,
+  noteRelayFlags,
+  observeRelayActivityEvent,
+  recordRelayActivity,
+} from '@/modules/agent-activity/index.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 
 const BASE = process.env.RC_BASE_URL || 'https://api.anthropic.com';
@@ -1042,6 +1048,29 @@ export async function sendMessage(sessionId, content) {
   return last;
 }
 
+// ── Activity snapshot ─────────────────────────────────────────────────────────
+// The agent-activity module derives a snapshot (usage limit, background tasks,
+// schedules, task list, effort) from the same raw events this engine streams,
+// and delivers it to subscribed viewers itself (watchAgentActivity).
+const activitySeeds = new Map();
+/**
+ * Read a session's log once so its activity snapshot exists (single-flight).
+ * Resolves when the read ended, whatever its outcome. Used by rc-channel on
+ * subscribe and by the providers module's activity service.
+ */
+export function seedRemoteActivity(sessionId) {
+  if (getAgentActivity(sessionId).known) return Promise.resolve();
+  let seed = activitySeeds.get(sessionId);
+  if (!seed) {
+    seed = getSessionEventsCached(sessionId)
+      .then((events) => recordRelayActivity(sessionId, events))
+      .catch(() => { /* relay down — the roster refresher retries */ })
+      .finally(() => activitySeeds.delete(sessionId));
+    activitySeeds.set(sessionId, seed);
+  }
+  return seed;
+}
+
 /**
  * Subscribe to a remote session and relay its stream into the client writer `ws`
  * (the same writer the local SDK path writes to, so the GUI renders with no new
@@ -1462,6 +1491,7 @@ async function openRemoteUpstream(sessionId, entry) {
     entry.lastUpstreamAt = Date.now();
     // Keep the roster's context-token figure current from the stream itself.
     observeAgentEvent(sessionId, m);
+    observeRelayActivityEvent(sessionId, m);
     if (m.uuid) {
       entry.seenEventUuids.add(m.uuid);
       if (entry.seenEventUuids.size > RC_SEEN_UUIDS_MAX) {
@@ -1798,7 +1828,7 @@ const RC_CONTROL_TIMEOUT_MS = 10 * 1000;
  * view) and gives the response one obvious reader. Never rejects; failures come
  * back as { ok: false, notActive?, timeout?, error }.
  */
-async function sendControlRequest(sessionId, request) {
+async function sendControlRequest(sessionId, request, { post = false } = {}) {
   const account = (await resolveAccountForSession(sessionId)) || getAccounts()[0] || {};
   const url = `${WS_BASE}/v1/sessions/ws/${sessionId}/subscribe?organization_uuid=${account.orgUuid}`;
   const requestId = crypto.randomUUID();
@@ -1820,7 +1850,25 @@ async function sendControlRequest(sessionId, request) {
       error: 'The agent did not answer in time — it may be offline or not running with Remote Control.',
     }), RC_CONTROL_TIMEOUT_MS);
     socket.once('open', () => {
-      socket.send(JSON.stringify({ type: 'control_request', request_id: requestId, request }));
+      if (!post) {
+        socket.send(JSON.stringify({ type: 'control_request', request_id: requestId, request }));
+        return;
+      }
+      // The subscribe socket silently drops some subtypes (apply_flag_settings:
+      // verified 2026-12-27, never reached the agent); posted as an event the
+      // relay forwards them. The answer still comes back on this socket.
+      relayFetch(`${BASE}/v1/code/sessions/${toCseId(sessionId)}/events`, {
+        method: 'POST',
+        headers: headers(account, { beta: BETA_CCR, org: true, client: true }),
+        body: JSON.stringify({ events: [{ payload: { type: 'control_request', request_id: requestId, request } }] }),
+      }).then(async (r) => {
+        if (r.ok) return;
+        let body = '';
+        try { body = (await r.text()).slice(0, 200); } catch { /* ignore */ }
+        done(r.status === 409 && /not active/i.test(body)
+          ? { ok: false, notActive: true, error: 'This agent is not running right now.' }
+          : { ok: false, status: r.status, error: `The relay refused the request (HTTP ${r.status}).` });
+      }).catch((err) => done({ ok: false, error: `Couldn’t reach the relay: ${err?.message || err}` }));
     });
     socket.on('message', (data) => {
       let m;
@@ -1832,7 +1880,7 @@ async function sendControlRequest(sessionId, request) {
       // ("session_inactive: this session has ended, and the request was not
       // stored"). Same situation as a closed session: say it in plain words.
       done(/session_inactive|session has ended/i.test(reason)
-        ? { ok: false, notActive: true, error: 'This agent is not running right now, so its model was not changed.' }
+        ? { ok: false, notActive: true, error: 'This agent is not running right now, so nothing was changed.' }
         : { ok: false, error: reason });
     });
     socket.once('unexpected-response', (_req, res) => done({
@@ -1857,6 +1905,32 @@ export async function setRemoteSessionModel(sessionId, model) {
   const result = await sendControlRequest(sessionId, request);
   if (result.ok) lastDrivenModel.set(sessionId, { model, at: Date.now() });
   return result;
+}
+
+/**
+ * Change a running agent's effort level and/or fast mode now, with an
+ * `apply_flag_settings` control request (the CLI accepts exactly effortLevel,
+ * or fastMode alone, over Remote Control). No turn is spent and nothing is
+ * written to the owner's settings file; the agent re-emits `system init` with
+ * the new values. `effort` null = back to the agent's own default. Used by the
+ * providers module's POST active-model route and the send path.
+ * @param {{ effort?: string | null, fast?: boolean }} flags
+ */
+export async function setRemoteSessionFlags(sessionId, flags) {
+  const settings = {};
+  if ('effort' in flags) settings.effortLevel = flags.effort;
+  if (typeof flags.fast === 'boolean') settings.fastMode = flags.fast;
+  return sendControlRequest(sessionId, { subtype: 'apply_flag_settings', settings }, { post: true });
+}
+
+/**
+ * Stop one of a running agent's background tasks (`stop_task`). The agent
+ * answers success even for an id it does not know, so callers check the id
+ * against the activity snapshot first; the task leaves the list through the
+ * agent's own events. Used by the providers module's background stop route.
+ */
+export async function stopRemoteTask(sessionId, taskId) {
+  return sendControlRequest(sessionId, { subtype: 'stop_task', task_id: taskId }, { post: true });
 }
 
 /**
@@ -2008,7 +2082,7 @@ export async function waitForConversationReset(sessionId, { afterUuid = null, si
  * terminal_failed | offline | auth_expired | relay_timeout | relay_rejected). Consumer:
  * rc-channel, which turns a slow stage into a "waiting" frame for the client.
  */
-export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete, deliverTyped = null, onStage = null }) {
+export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, effort = null, onTurnComplete, deliverTyped = null, onStage = null }) {
   const stage = (name, reason) => { try { onStage?.(name, reason); } catch { /* reporting only */ } };
   if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
   // Announce the session id so the GUI binds its view to it (it opened the agent
@@ -2053,6 +2127,13 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
       // A failed switch falls through to the send; GET active-model shows the truth.
       stage('model');
       await setRemoteSessionModel(sessionId, model);
+    }
+    // Same for a composer effort pick the agent does not run with yet. A
+    // refusal (unknown level, agent offline) never blocks the message.
+    if (effort && effort !== 'default' && effort !== getAgentActivity(sessionId).effort) {
+      stage('model');
+      const applied = await setRemoteSessionFlags(sessionId, { effort });
+      if (applied.ok) noteRelayFlags(sessionId, { effort });
     }
     // Text-only prompts are typed into the agent's own terminal when this host
     // can (deliverTyped → local-command hook): the CLI then records them as the

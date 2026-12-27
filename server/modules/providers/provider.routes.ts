@@ -6,6 +6,7 @@ import { providerMcpService } from '@/modules/providers/services/mcp.service.js'
 import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { liveHarnessService } from '@/modules/providers/services/live-harness.service.js';
 import { remoteSessionClearService } from '@/modules/providers/services/remote-session-clear.service.js';
+import { sessionActivityService } from '@/modules/providers/services/session-activity.service.js';
 import { providerTokenUsageService } from '@/modules/providers/services/provider-token-usage.service.js';
 import { providerSkillsService } from '@/modules/providers/services/skills.service.js';
 import { sessionConversationsSearchService } from '@/modules/providers/services/session-conversations-search.service.js';
@@ -384,7 +385,11 @@ const parseBoundedIntegerQuery = <T extends number | null>(
   return parsed;
 };
 
-const parseSessionModelPayload = (payload: unknown): string => {
+/**
+ * Body of POST active-model: any non-empty subset of { model, effort, fast }.
+ * `model` alone is the original contract; effort / fast were added in 1.37.54.
+ */
+const parseSessionModelPayload = (payload: unknown): { model?: string; effort?: string; fast?: boolean } => {
   if (!payload || typeof payload !== 'object') {
     throw new AppError('Request body must be an object.', {
       code: 'INVALID_REQUEST_BODY',
@@ -394,14 +399,22 @@ const parseSessionModelPayload = (payload: unknown): string => {
 
   const body = payload as Record<string, unknown>;
   const model = readOptionalQueryString(body.model);
-  if (!model) {
-    throw new AppError('model is required.', {
+  const effort = readOptionalQueryString(body.effort);
+  const fast = typeof body.fast === 'boolean' ? body.fast : undefined;
+  if (!model && !effort && fast === undefined) {
+    throw new AppError('model is required (or effort / fast).', {
       code: 'MODEL_REQUIRED',
       statusCode: 400,
     });
   }
+  if (effort && effort.length > 32) {
+    throw new AppError('effort must be 32 characters or fewer.', {
+      code: 'INVALID_EFFORT',
+      statusCode: 400,
+    });
+  }
 
-  return model;
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(fast !== undefined ? { fast } : {}) };
 };
 
 const parseSessionEffortPayload = (payload: unknown): string => {
@@ -606,7 +619,10 @@ router.get(
     const harness = liveHarnessService.parseHarness(req.params.provider);
     if (harness) {
       const sessionId = parseSessionId(req.params.sessionId);
-      res.json(createApiSuccessResponse(await liveHarnessService.resolveSessionModel(harness, sessionId)));
+      res.json(createApiSuccessResponse({
+        ...(await liveHarnessService.resolveSessionModel(harness, sessionId)),
+        ...(await sessionActivityService.getEffortFields(sessionId)),
+      }));
       return;
     }
     const provider = parseProvider(req.params.provider);
@@ -616,7 +632,10 @@ router.get(
       sessionId,
       requestedModel,
     });
-    res.json(createApiSuccessResponse(result));
+    // A live agent also says which effort / fast mode is in force.
+    res.json(createApiSuccessResponse(sessionActivityService.isLiveSession(sessionId)
+      ? { ...result, ...(await sessionActivityService.getEffortFields(sessionId)) }
+      : result));
   }),
 );
 
@@ -630,33 +649,55 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const harness = liveHarnessService.parseHarness(req.params.provider);
     const sessionId = parseSessionId(req.params.sessionId);
-    const model = parseSessionModelPayload(req.body);
+    const { model, effort, fast } = parseSessionModelPayload(req.body);
     // MYMU F8: a pick now takes effect without a send, so the block-list the
     // send path enforces must hold here too.
     const authedUser = (req as Request & { user?: { model_deny?: string | null } }).user;
-    if (model !== 'default' && isModelBlocked(model, effectiveModelDeny(authedUser))) {
+    if (model && model !== 'default' && isModelBlocked(model, effectiveModelDeny(authedUser))) {
       throw new AppError(`Model "${model}" is not available on your account.`, {
         code: 'MODEL_NOT_ALLOWED',
         statusCode: 403,
       });
     }
-    if (harness) {
-      res.json(createApiSuccessResponse(await liveHarnessService.applySessionModel(harness, sessionId, model)));
-      return;
+    const provider = harness ?? parseProvider(req.params.provider);
+    const live = Boolean(harness) || sessionActivityService.isLiveSession(sessionId);
+
+    // 1. The model, exactly as before.
+    let answer: Record<string, unknown> | null = null;
+    if (model) {
+      if (harness) {
+        answer = await liveHarnessService.applySessionModel(harness, sessionId, model);
+      } else if (providerModelsService.isRemoteAgentSession(provider as LLMProvider, sessionId)) {
+        answer = await providerModelsService.applyRemoteSessionModel(provider as LLMProvider, sessionId, model);
+      } else {
+        // A session row only exists once the gateway has allocated one. Report the
+        // selection back either way so the client can hold it until the first send.
+        answer = providerModelsService.setSessionModel(provider as LLMProvider, sessionId, model)
+          ?? { provider, sessionId, model, effort: null, source: 'session' as const };
+      }
     }
-    const provider = parseProvider(req.params.provider);
-    if (providerModelsService.isRemoteAgentSession(provider, sessionId)) {
-      res.json(createApiSuccessResponse(
-        await providerModelsService.applyRemoteSessionModel(provider, sessionId, model),
-      ));
-      return;
+
+    // 2. Effort / fast mode. A live agent takes them now (relay) or with its
+    // next turn (per-turn kinds); an app session records the effort on its row.
+    if (effort || fast !== undefined) {
+      if (live) {
+        const flags = await sessionActivityService.applyFlags(sessionId, { effort, fast });
+        answer ??= harness
+          ? await liveHarnessService.resolveSessionModel(harness, sessionId)
+          : await providerModelsService.resolveSessionModel(provider as LLMProvider, { sessionId });
+        // `applied` speaks for the model when one was sent, else for effort / fast.
+        answer = { ...answer, ...flags, applied: model ? answer.applied : flags.applied };
+      } else {
+        if (fast !== undefined) {
+          throw new AppError('This session has no fast mode.', { code: 'NOT_SUPPORTED', statusCode: 501 });
+        }
+        const stored = providerModelsService.setSessionEffort(provider as LLMProvider, sessionId, effort as string);
+        answer = { ...(answer ?? { provider, sessionId, source: 'session' as const }), ...(stored ?? {}), effort };
+      }
+    } else if (live && answer) {
+      answer = { ...answer, ...(await sessionActivityService.getEffortFields(sessionId)) };
     }
-    const stored = providerModelsService.setSessionModel(provider, sessionId, model);
-    // A session row only exists once the gateway has allocated one. Report the
-    // selection back either way so the client can hold it until the first send.
-    res.json(createApiSuccessResponse(
-      stored ?? { provider, sessionId, model, effort: null, source: 'session' as const },
-    ));
+    res.json(createApiSuccessResponse(answer));
   }),
 );
 
@@ -675,17 +716,61 @@ router.post(
   }),
 );
 
-/** Records the reasoning-effort choice for one app session. */
+/**
+ * What a session is doing besides talking: usage limit, background tasks,
+ * scheduled wake-ups, pinned task list, effort / fast mode, and which actions
+ * are possible (`can`). Answers from memory; the first request for a live
+ * Claude agent waits up to 1.5 s for its log and otherwise says `known: false`.
+ * The same body is pushed as an `activity` frame on the chat socket.
+ */
+router.get(
+  '/:provider/sessions/:sessionId/activity',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = liveHarnessService.parseHarness(req.params.provider) ?? parseProvider(req.params.provider);
+    const sessionId = parseSessionId(req.params.sessionId);
+    res.json(createApiSuccessResponse(await sessionActivityService.getActivity(provider, sessionId)));
+  }),
+);
+
+/** Stops one running background task of a live Claude agent; the list updates through the activity frame. */
+router.post(
+  '/:provider/sessions/:sessionId/activity/background/:taskId/stop',
+  asyncHandler(async (req: Request, res: Response) => {
+    const sessionId = parseSessionId(req.params.sessionId);
+    const taskId = readOptionalQueryString(req.params.taskId);
+    if (!taskId || taskId.length > 128) {
+      throw new AppError('taskId is required.', { code: 'INVALID_TASK_ID', statusCode: 400 });
+    }
+    res.json(createApiSuccessResponse(await sessionActivityService.stopBackgroundTask(sessionId, taskId)));
+  }),
+);
+
+/**
+ * Rewind is not available for any session kind yet (`can.rewind` is false in
+ * the activity snapshot): the relay does not forward a live agent's rewind
+ * request. The routes exist so clients get a clear answer instead of a 404.
+ */
+const rewindNotSupported = asyncHandler(async () => {
+  throw new AppError('Rewind is not available for this session.', { code: 'NOT_SUPPORTED', statusCode: 501 });
+});
+router.get('/:provider/sessions/:sessionId/rewind-points', rewindNotSupported);
+router.post('/:provider/sessions/:sessionId/rewind', rewindNotSupported);
+
+/** Records the reasoning-effort choice for one session (alias of POST active-model { effort }). */
 router.post(
   '/:provider/sessions/:sessionId/active-effort',
   asyncHandler(async (req: Request, res: Response) => {
     const harness = liveHarnessService.parseHarness(req.params.provider);
     const sessionId = parseSessionId(req.params.sessionId);
     const effort = parseSessionEffortPayload(req.body);
-    if (harness) {
-      // A live agent has no session row: the composer sends the effort with
-      // each message, so acknowledge the pick without storing it.
-      res.json(createApiSuccessResponse({ provider: harness, sessionId, effort, source: 'session' as const }));
+    if (harness || sessionActivityService.isLiveSession(sessionId)) {
+      // A live agent: the same as POST active-model { effort } — applied to a
+      // running Claude agent at once, held for the next turn of the others.
+      const flags = await sessionActivityService.applyFlags(sessionId, { effort });
+      res.json(createApiSuccessResponse({
+        provider: harness ?? parseProvider(req.params.provider), sessionId, source: 'session' as const, ...flags,
+        effort: flags.effort ?? effort,
+      }));
       return;
     }
     const provider = parseProvider(req.params.provider);

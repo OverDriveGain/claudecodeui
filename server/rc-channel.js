@@ -12,7 +12,9 @@ import {
   resolveRemotePermission,
   isActiveRemoteSession,
   emitOutstandingPermission,
+  seedRemoteActivity,
 } from './remote-control/rc-client.js';
+import { watchAgentActivity } from './modules/agent-activity/index.js';
 import { checkAgentCapture, isAgentCaptureAllowed, listRemoteAgents } from './services/rc.service.js';
 import { landAttachments, fileReferralText } from './services/incoming-files.js';
 import { sessionsService } from './modules/providers/services/sessions.service.js';
@@ -258,6 +260,7 @@ async function runRemoteChannelQuery(command, opts, writer, sessionId, progress)
   // invoked from the rc engine's session frame stream, not this writer.
   const agentTitle = await resolveAgentTitle(sessionId);
   const driverUserId = writer && writer.userId != null ? writer.userId : null;
+  watchActivity(sessionId, writer);
   return driveRemoteSession({
     ws: writer,
     sessionId,
@@ -266,6 +269,8 @@ async function runRemoteChannelQuery(command, opts, writer, sessionId, progress)
     normalize: normalizeClaude,
     // Composer model pick → set_model on the agent when not yet applied (rc-client dedupes).
     model: pickOption(opts.model),
+    // Composer effort pick → applied to the running agent when it differs.
+    effort: pickOption(opts.effort),
     onTurnComplete: makeTurnCompleteNotifier(sessionId, agentTitle, driverUserId),
     // Type text prompts into the agent's terminal when this host can, so the
     // agent hears the person (not a peer); otherwise the engine relays.
@@ -275,6 +280,18 @@ async function runRemoteChannelQuery(command, opts, writer, sessionId, progress)
       else progress?.stage(stage);
     },
   });
+}
+
+/**
+ * Bind this viewer to the session's activity snapshot (usage limit, background
+ * work, schedules, task list, effort): the current one now, every change after.
+ * The first viewer of a session not read yet triggers the read; its result
+ * arrives as the first `activity` frame.
+ */
+function watchActivity(sessionId, writer) {
+  if (!writer) return;
+  watchAgentActivity(sessionId, writer, 'claude');
+  void seedRemoteActivity(sessionId);
 }
 
 /**
@@ -290,6 +307,7 @@ export async function subscribeRemoteChannel(sessionId, writer) {
   if (!sessionId || !(await isAgentCaptureAllowed(sessionId))) return;
   try {
     await attachSession(sessionId, writer, normalizeClaude);
+    watchActivity(sessionId, writer);
     // If the agent is waiting on a question/permission asked before we attached,
     // surface it as an answerable request — the relay won't replay it, so without
     // this the GUI is stuck showing the read-only transcript copy.

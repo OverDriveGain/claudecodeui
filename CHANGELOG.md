@@ -2,6 +2,20 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.54] — MyMu (2026-12-27)
+
+### Added
+- **Activity snapshot per session.** `GET /api/providers/:provider/sessions/:sessionId/activity` answers what a live agent is doing besides talking: `limit` (usage limit reached / warning, with reset time), `background` (running background shells, subagents, monitors, workflows), `scheduled` (cron jobs and loop wake-ups with their next fire time), `todos` (the agent's pinned task list), `effort`, `fast`, and `can` (which actions are possible). The same body is pushed on the chat socket as an `activity` frame, whole snapshot each time, on subscribe and whenever anything changes. For a Claude agent all of it is derived from the agent's own events; nothing is polled.
+- **Agent list.** Every entry of `GET /api/projects/agent-status` gains `limit`, `background` (count), `nextWakeAt` and `effort`, keys always present.
+- **Thinking effort on a running Claude agent.** `POST …/active-model` accepts `{ effort }` (and `{ fast }`) with or without `model`; a live Claude agent takes it at once through a control request, with no turn spent and nothing written to its owner's settings. `GET …/active-model` reports the effort in force (`effort`, `effortSource`, `fast`). OpenCode, Codex, Kimi and Vibe agents take effort per turn: the pick is held by the server and sent with every later turn. `chat.send` `options.effort` is honoured for every kind. `POST …/active-effort` now does the same as `active-model { effort }`.
+- **Stop a background task.** `POST …/activity/background/:id/stop` stops one running background task of a live Claude agent.
+- **Web chat.** A strip above the composer of a live agent shows the usage-limit notice with its reset time, running background work with a Stop button, scheduled wake-ups and the task list. The model menu's effort picker now also works for live Claude agents.
+- Codex plan updates and OpenCode todo lists feed `todos`; a Vibe turn refused for lack of provider credit sets `limit` (`kind: "credit"`) and a `sendState:"failed"` frame with reason `usage_limit`.
+
+### Not available
+- Rewind (`can.rewind` is false for every session kind; `…/rewind-points` and `…/rewind` answer 501): the relay does not forward a live agent's rewind request and the CLI does not accept `/rewind` remotely.
+- Cancelling a scheduled wake-up or cron job (`can.cancelScheduled` is false): there is no control request for it.
+
 ## [1.37.53] — MyMu (2026-12-27)
 
 ### Added

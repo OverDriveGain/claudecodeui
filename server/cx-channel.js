@@ -19,6 +19,7 @@ import {
 import { isAgentCaptureAllowed } from './services/rc.service.js';
 import { landAttachments, fileReferralText } from './services/incoming-files.js';
 import { createNormalizedMessage } from './shared/utils.js';
+import { resolveTurnEffort, watchAgentActivity } from './modules/agent-activity/index.js';
 import { makeTurnCompleteNotifier, resolveAgentTitle } from './rc-channel.js';
 
 export { isCxSessionId };
@@ -77,6 +78,7 @@ export async function queryCxChannel(command, options, writer) {
   // agent name in its id.
   const agentTitle = (await resolveAgentTitle(sessionId)) || parseCxId(sessionId)?.agent || null;
   const driverUserId = writer && writer.userId != null ? writer.userId : null;
+  watchAgentActivity(sessionId, writer, 'codex');
   return driveCxSession({
     ws: writer,
     sessionId,
@@ -84,7 +86,7 @@ export async function queryCxChannel(command, options, writer) {
     command: outCommand,
     // Composer picks → turn/start per-turn overrides (protocol: model, effort).
     model: pickOption(opts.model),
-    effort: pickOption(opts.effort),
+    effort: resolveTurnEffort(sessionId, pickOption(opts.effort)),
   });
 }
 
@@ -93,6 +95,7 @@ export async function subscribeCxChannel(sessionId, writer) {
   if (!sessionId || !(await isAgentCaptureAllowed(sessionId))) return;
   try {
     await attachCxSession(sessionId, writer);
+    watchAgentActivity(sessionId, writer, 'codex');
   } catch {
     // server unreachable — history still renders from the MyMu-side cache;
     // the live mirror resumes on the next open or send.

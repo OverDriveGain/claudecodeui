@@ -21,6 +21,7 @@ import { landAttachments, fileReferralText } from './services/incoming-files.js'
 import { sessionsService } from './modules/providers/services/sessions.service.js';
 import { providerRegistry } from './modules/providers/provider.registry.js';
 import { createNormalizedMessage } from './shared/utils.js';
+import { resolveTurnEffort, watchAgentActivity } from './modules/agent-activity/index.js';
 import { makeTurnCompleteNotifier, resolveAgentTitle } from './rc-channel.js';
 
 // Live SSE frames arrive as one { info, part } pair; render them through the
@@ -92,6 +93,7 @@ export async function queryOcChannel(command, options, writer) {
   // agent name in its id.
   const agentTitle = (await resolveAgentTitle(sessionId)) || parseOcId(sessionId)?.agent || null;
   const driverUserId = writer && writer.userId != null ? writer.userId : null;
+  watchAgentActivity(sessionId, writer, 'opencode');
   return driveOcSession({
     ws: writer,
     sessionId,
@@ -100,7 +102,7 @@ export async function queryOcChannel(command, options, writer) {
     normalize: normalizeOpenCode,
     // Composer picks → prompt_async body (model:{providerID,modelID}, variant).
     model: pickOption(opts.model),
-    effort: pickOption(opts.effort),
+    effort: resolveTurnEffort(sessionId, pickOption(opts.effort)),
   });
 }
 
@@ -109,6 +111,7 @@ export async function subscribeOcChannel(sessionId, writer) {
   if (!sessionId || !(await isAgentCaptureAllowed(sessionId))) return;
   try {
     await attachOcSession(sessionId, writer, normalizeOpenCode);
+    watchAgentActivity(sessionId, writer, 'opencode');
     await emitOutstandingOcPermission(sessionId, writer);
   } catch {
     // server unreachable — history still renders from the MyMu-side cache;

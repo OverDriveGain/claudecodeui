@@ -61,6 +61,7 @@ import {
   registerAgentTokenLoader,
   scheduleAgentTokenRefresh,
 } from '@/modules/agent-tokens/index.js';
+import { noteAgentConnection, recordRelayActivity } from '@/modules/agent-activity/index.js';
 
 // Paging the whole fleet is heavier than a single request. The roster itself
 // changes slowly, but worker_status (the running dot) needs to feel live, and the
@@ -465,13 +466,21 @@ function refreshTokenFigures(rows: RemoteAgent[]): void {
     if (!tokenLoadersRegistered) {
       tokenLoadersRegistered = true;
       registerAgentTokenLoader(['cse_', 'session_'], async (sessionId) => {
-        const usage = deriveRelayContextUsage(await getSessionEventsCached(sessionId));
+        const events = await getSessionEventsCached(sessionId);
+        // The same read feeds the activity snapshot (limit, background work,
+        // schedules, task list, effort) the roster summarises.
+        recordRelayActivity(sessionId, events);
+        const usage = deriveRelayContextUsage(events);
         return usage ? { usedTokens: usage.usedTokens, contextWindow: usage.windowTokens } : { usedTokens: null, contextWindow: claudeContextWindow() };
       });
       registerAgentTokenLoader(['ocs_'], async (sessionId) =>
         deriveOpenCodeContextUsage(await getOcSessionRows(sessionId)));
     }
     scheduleAgentTokenRefresh(rows);
+    // An agent that went offline lost its background tasks and schedules.
+    for (const row of rows) {
+      if (row.id.startsWith('cse_') || row.id.startsWith('session_')) noteAgentConnection(row.id, row.connected !== false);
+    }
   } catch { /* the figure is a nicety; the roster must not fail over it */ }
 }
 

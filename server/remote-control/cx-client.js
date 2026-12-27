@@ -38,6 +38,7 @@ import { armTurnNotify, noteTurnNotifyFrame } from './turn-notify.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 import { mappedForeignUsers, cloudcliRegistryForUserSync } from '@/modules/mymu/index.js';
 import { createHeldPicks } from './held-picks.js';
+import { recordAgentTodos } from '@/modules/agent-activity/index.js';
 import { rememberPlaceholderTarget, resolvePlaceholderId } from './placeholder-targets.js';
 
 const CX_PREFIX = 'cxs_';
@@ -776,6 +777,11 @@ function handleCxNotification(agentName, state, method, params) {
   const threadId = params.threadId;
   if (!threadId) return;
   const sessionId = makeCxId(agentName, threadId);
+  // The agent's plan (update_plan): the whole list each time. Kept for the
+  // activity snapshot whether or not anyone is watching the thread.
+  if (method === 'turn/plan/updated' && Array.isArray(params.plan)) {
+    recordAgentTodos(sessionId, params.plan.map((p) => ({ text: String(p?.step ?? ''), status: String(p?.status ?? '') })));
+  }
   const entry = activeCxSessions.get(sessionId);
   if (!entry) {
     // Track the running turn id even for unwatched threads — an interrupt

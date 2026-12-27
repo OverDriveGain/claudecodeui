@@ -21,6 +21,7 @@ import { getKmSessionRows, normalizeKmItems } from '@/remote-control/km-client.j
 import { getVbSessionRows, normalizeVbEntries } from '@/remote-control/vb-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 import { usageContextTokens } from '@/modules/providers/list/claude/claude-sessions.provider.js';
+import { recordRelayActivity } from '@/modules/agent-activity/index.js';
 import { deriveRelayContextUsage, recordAgentTokenUsage } from '@/modules/agent-tokens/index.js';
 import { currentAgentAllow, currentLinuxUser, isNameAllowedForUser, isNameDeniedForUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
 
@@ -430,6 +431,8 @@ export const sessionsService = {
 
       // Same derivation the roster's token figure uses (current conversation
       // only, main thread only) — and every history read refreshes that figure.
+      // A history read is the whole log: refresh the activity snapshot from it too.
+      recordRelayActivity(sessionId, events);
       const context = deriveRelayContextUsage(events) ?? undefined;
       if (context) recordAgentTokenUsage(sessionId, { usedTokens: context.usedTokens, contextWindow: context.windowTokens });
       const openTurn = deriveOpenTurn(events) ?? undefined;
