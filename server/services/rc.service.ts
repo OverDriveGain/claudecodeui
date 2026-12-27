@@ -211,6 +211,49 @@ let agentCache: { at: number; value: RemoteAgent[]; sessions: RemoteAgent[] } | 
 export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAgent[]> {
   const now = Date.now();
   if (!force && agentCache && now - agentCache.at < LIST_TTL_MS) return filterByUser(agentCache.value);
+  // One refresh at a time, shared by every caller. Each caller used to start its
+  // own relay fetch; a client reconnecting fired several at once and the relay
+  // left one unanswered, so whoever awaited that one (a chat.send, three times
+  // over) sat for minutes.
+  // A forced read must reflect the present: let a refresh already under way
+  // finish, then run its own.
+  if (force && rosterRefresh) await rosterRefresh.promise;
+  if (!rosterRefresh) {
+    const run: RosterRefresh = {
+      startedAt: Date.now(),
+      promise: refreshRoster(Date.now()).catch(() => undefined).finally(() => {
+        if (rosterRefresh === run) rosterRefresh = null;
+      }),
+    };
+    rosterRefresh = run;
+  }
+  const refresh = rosterRefresh;
+  if (force || !agentCache) {
+    await refresh.promise;
+  } else {
+    // A roster we already have beats waiting: give the refresh a short head start
+    // (counted from when it began, so a stuck one costs a caller chain nothing
+    // more) and otherwise answer from the last good list while it finishes.
+    const budget = ROSTER_WAIT_MS - (Date.now() - refresh.startedAt);
+    if (budget > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        refresh.promise,
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, budget); }),
+      ]);
+      clearTimeout(timer);
+    }
+  }
+  return filterByUser(agentCache?.value ?? []);
+}
+
+type RosterRefresh = { startedAt: number; promise: Promise<void> };
+let rosterRefresh: RosterRefresh | null = null;
+/** Longest a caller holding a (stale) roster waits for a refresh in flight. */
+const ROSTER_WAIT_MS = 1500;
+
+/** Rebuild agentCache from the local registries and the relay. Keeps the last good list on failure. */
+async function refreshRoster(now: number): Promise<void> {
   // OpenCode/Codex agents (local registrations) join the roster regardless of
   // whether the claude relay is configured — any harness alone is a valid
   // deployment.
@@ -243,7 +286,7 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
   } catch { /* registry unreadable → skip harness */ }
   if (!remoteControlEnabled()) {
     agentCache = { at: now, value: ocValue, sessions: ocValue };
-    return filterByUser(ocValue);
+    return;
   }
   try {
     const raw = await listAgents();
@@ -316,9 +359,9 @@ export async function listRemoteAgents({ force = false } = {}): Promise<RemoteAg
         .map(({ boundAt: _boundAt, ...a }) => ({ ...a, title: cleanAgentTitle(a.title) || a.title }))
         .concat(ocValue),
     };
-    return filterByUser(value);
   } catch {
-    return filterByUser(agentCache?.value ?? []);
+    // Relay unreachable or timed out: the last good list stays, and its age is
+    // left alone so the next call tries again.
   }
 }
 

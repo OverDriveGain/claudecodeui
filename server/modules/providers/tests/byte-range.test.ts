@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { fileSizeAsUser, readFileRangeAsUser } from '@/modules/mymu/index.js';
+// eslint-disable-next-line boundaries/no-unknown -- the range parser lives in a legacy root route file
 import { parseByteRange } from '@/routes/remote-files.js';
 
 test('parseByteRange: first byte, mid-file, open end, suffix, and what earns a 416', () => {

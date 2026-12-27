@@ -317,6 +317,14 @@ export function useChatRealtimeHandlers({
         case 'status': {
           if (msg.text === 'token_budget' && msg.tokenBudget) {
             setTokenBudget(msg.tokenBudget as Record<string, unknown>);
+          } else if (typeof msg.sendState === 'string' && sid) {
+            // A send to a live agent that is slow to reach it: say what the
+            // server waits on, and drop that caption once it got through.
+            if (msg.sendState === 'held' && typeof msg.message === 'string') {
+              onSessionProcessing?.(sid, { statusText: msg.message });
+            } else if (msg.sendState === 'delivered') {
+              onSessionProcessing?.(sid, { statusText: null });
+            }
           } else if (msg.text && sid) {
             onSessionProcessing?.(sid, {
               statusText: msg.text as string,

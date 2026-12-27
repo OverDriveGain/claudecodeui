@@ -2,6 +2,16 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.52] — MyMu (2026-12-27)
+
+### Fixed
+- **A message to a live Claude agent could sit on the server for five minutes.** Before typing a message into the agent's terminal the server refreshed its agent list from the Claude relay, up to three times, with no time limit. The relay sometimes leaves one of several simultaneous list requests unanswered (measured: 1 in 8–10, for 150 s and more), and a send that waited on that request was typed ~300 s late with nothing shown to the sender. Now every relay call has a deadline (15 s, 30 s for posting and history pages), the list is refreshed by one shared request instead of one per caller, and a caller that already has a list waits at most 1.5 s for a newer one.
+- **Every finished turn was "finished" a second time five minutes later.** The agent writes a housekeeping `system init` event right after each turn's result; the server counted it as a new turn starting, showed the agent as working, and closed that phantom turn after five minutes with a second `complete`. Housekeeping events (`system …`, `rate_limit_event`) no longer open a turn.
+- A relay post that gets no answer in time is no longer retried (it may have arrived); the sender is told to check the agent before resending.
+
+### Added
+- **The sender is told where the message is.** On `chat.send` to a live Claude agent the server answers at once with `{kind:"status", sendState:"received"}`, then `sendState:"delivered"` when the terminal or the relay took it, or `"failed"`. If delivery takes more than 2 s it sends `sendState:"held"` with `stage` (`checking`, `files`, `model`, `typing`, `relaying`), a plain-words `message` and `heldMs`. These frames carry no `text`, so older clients ignore them. The web chat shows the held message in the working line.
+
 ## [1.37.51] — MyMu (2026-12-26)
 
 ### Bug Fixes

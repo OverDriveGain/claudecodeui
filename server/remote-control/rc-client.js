@@ -45,6 +45,17 @@ const ANTHROPIC_VERSION = '2023-06-01';
 // Anthropic's beta tag for the remote-control session/event API.
 const BETA_CCR = 'ccr-byoc-2025-07-29';
 
+// Every relay HTTP call is bounded. Node's fetch has no deadline of its own short
+// of undici's 300 s headers timeout, and the relay does stall single requests
+// (measured 2026-12-27: 1 of 8 concurrent roster GETs never answered). A send
+// that awaited such a call was typed into the agent five minutes late.
+const RC_FETCH_TIMEOUT_MS = Math.max(2000, Number.parseInt(process.env.RC_FETCH_TIMEOUT_MS || '', 10) || 15_000);
+// Posting a prompt and paging 1000-event history pages get a longer leash.
+const RC_SEND_TIMEOUT_MS = 2 * RC_FETCH_TIMEOUT_MS;
+function relayFetch(url, init = {}, timeoutMs = RC_FETCH_TIMEOUT_MS) {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+}
+
 // sendMessage resilience: total passes over the account list, and the backoff
 // base between passes (pass n waits n * base ms). Worst case adds ~2.2s before
 // the user sees a delivery error — cheap insurance against transient relay 401s.
@@ -540,18 +551,26 @@ async function listAgentsForAccount(account, { pageSize, maxPages }) {
   for (let i = 0; i < maxPages; i++) {
     const url = `${BASE}/v1/code/sessions?limit=${pageSize}`
       + (cursor ? `&cursor=${encodeURIComponent(cursor)}` : '');
+    // No answer — a network error, or the relay sat on the request or stalled
+    // mid-body (measured: headers in 1.5 s, body 150 s later): one more try, then
+    // give up on this listing. status 0 makes listAgents throw, so the caller
+    // keeps its last good roster instead of one cut short mid-paging.
     let r;
-    try {
-      r = await fetch(url, { headers: headers(account) });
-    } catch (err) {
-      return { rows, error: { status: 0, message: err?.message || 'network error' } };
+    let j = null;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        r = await relayFetch(url, { headers: headers(account) });
+        j = r.ok ? await r.json() : null;
+        break;
+      } catch (err) {
+        if (attempt >= 1) return { rows, error: { status: 0, message: err?.message || 'network error' } };
+      }
     }
     if (!r.ok) {
       const body = await r.text().catch(() => '');
       // Partial page-through already yielded rows — keep them, note the error.
       return { rows, error: { status: r.status, message: body.slice(0, 200) } };
     }
-    const j = await r.json();
     const batch = j.data || [];
     rows.push(...batch);
     cursor = j.next_cursor;
@@ -582,6 +601,8 @@ export async function listAgents({ pageSize = 200, maxPages = 8 } = {}) {
     }
   });
   lastListErrors = errors;
+  const unreachable = [...errors.values()].find((e) => e.status === 0);
+  if (unreachable) throw new Error(`listAgents: relay did not answer (${unreachable.message})`);
   // Every account failed AND produced nothing → throw so the caller (rc.service)
   // serves its last-good cache, exactly as the single-account path did before.
   if (out.length === 0 && errors.size === accounts.length && accounts.length > 0) {
@@ -617,7 +638,7 @@ export async function getSessionEvents(sessionId, { after = null, limit = 1000, 
     for (let i = 0; i < maxPages; i++) {
       const url = `${BASE}/v1/sessions/${sessionId}/events?limit=${limit}`
         + (cursor ? `&after_id=${encodeURIComponent(cursor)}` : '');
-      const r = await fetch(url, { headers: headers(account, { beta: BETA_CCR, org: true }) });
+      const r = await relayFetch(url, { headers: headers(account, { beta: BETA_CCR, org: true }) }, RC_SEND_TIMEOUT_MS);
       if (!r.ok) break;
       anyOk = true;
       const j = await r.json();
@@ -849,7 +870,7 @@ export async function getSessionCwd(sessionId) {
   for (const account of order) {
     try {
       const url = `${BASE}/v1/sessions/${toSessionId(sessionId)}`;
-      const r = await fetch(url, { headers: headers(account, { beta: BETA_CCR, org: true }) });
+      const r = await relayFetch(url, { headers: headers(account, { beta: BETA_CCR, org: true }) });
       if (!r.ok) continue; // wrong account / expired — try the next
       rememberAccountForSession(sessionId, account.label);
       const j = await r.json();
@@ -944,13 +965,18 @@ export async function sendMessage(sessionId, content) {
     for (const account of order) {
       let r;
       try {
-        r = await fetch(url, {
+        r = await relayFetch(url, {
           method: 'POST',
           headers: headers(account, { beta: BETA_CCR, org: true, client: true }),
           body: JSON.stringify({ events: [event] }),
-        });
+        }, RC_SEND_TIMEOUT_MS);
       } catch (err) {
         console.error('[rc] sendMessage fetch threw', { sessionId, url, account: account.label, pass, error: err?.message });
+        // No answer in time: the relay may still have stored the message, so a
+        // retry here could deliver it twice. Stop and say so.
+        if (err?.name === 'TimeoutError') {
+          return { ok: false, status: 0, notActive: false, authExpired: false, timedOut: true };
+        }
         last = { ok: false, status: 0, notActive: false, authExpired: false };
         continue;
       }
@@ -1167,6 +1193,20 @@ function isCommandRecordEvent(m) {
 }
 
 /**
+ * Does this upstream event mean the agent is working on a turn? `system` events
+ * (init, status, task_*, background_tasks_changed, …) and `rate_limit_event` are
+ * housekeeping: the CLI writes a `system:init` right AFTER every `result`, and
+ * one whenever the bridge re-registers while idle. Counting those re-opened the
+ * turn the result had just closed; nothing followed, so the session read as
+ * running until the 5-minute finalize fired a second, late `complete`.
+ */
+function isTurnActivityEvent(m) {
+  if (!m || m.type === 'control_response' || m.type === 'result') return false;
+  if (m.type === 'system' || m.type === 'rate_limit_event') return false;
+  return !isCommandRecordEvent(m);
+}
+
+/**
  * Retain a frame for reconnect replay. Invariant: a buffered `complete` is only
  * meaningful as the LAST frame (it tells a viewer that rebinds after turn end to
  * clear its loader). The moment any newer frame is buffered the turn has moved on,
@@ -1272,7 +1312,7 @@ async function syncStalledUpstream(sessionId, entry) {
     // A batch of only local-command records is a turn that already ENDED — its
     // result streamed live and only the trailing records landed in the cache.
     if (!missed.some((e) => e?.type === 'result')
-        && missed.some((e) => !isCommandRecordEvent(e))) entry.turnOpen = true;
+        && missed.some((e) => isTurnActivityEvent(e))) entry.turnOpen = true;
     console.log('[rc] stalled upstream: recovering missed events via events API', {
       sessionId,
       missed: missed.length,
@@ -1426,7 +1466,7 @@ async function openRemoteUpstream(sessionId, entry) {
       for (const [rid, p] of pendingRemotePermissions) {
         if (p.sessionId === sessionId) pendingRemotePermissions.delete(rid);
       }
-    } else if (m.type !== 'control_response' && !isCommandRecordEvent(m)) entry.turnOpen = true;
+    } else if (isTurnActivityEvent(m)) entry.turnOpen = true;
     // Always write to the CURRENT subscriber set (rebound/extended on reconnect),
     // never just the writer captured when this upstream first opened.
     const e0 = activeRemoteSessions.get(sessionId) || entry;
@@ -1951,7 +1991,14 @@ export async function waitForConversationReset(sessionId, { afterUuid = null, si
   }
 }
 
-export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete, deliverTyped = null }) {
+/**
+ * `onStage(stage)` (optional) is told where a send is on its way to the agent:
+ * 'model' (applying a composer model pick), 'typing' (terminal hook running),
+ * 'relaying' (POST to the relay), then 'delivered' or 'failed'. Consumer:
+ * rc-channel, which turns a slow stage into a "waiting" frame for the client.
+ */
+export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete, deliverTyped = null, onStage = null }) {
+  const stage = (name) => { try { onStage?.(name); } catch { /* reporting only */ } };
   if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
   // Announce the session id so the GUI binds its view to it (it opened the agent
   // leaf with no session id yet).
@@ -1993,6 +2040,7 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
     // a client echoing back a fetched "default" must not reset the agent's model.
     if (model && model !== 'default' && model !== lastDrivenModel.get(sessionId)?.model) {
       // A failed switch falls through to the send; GET active-model shows the truth.
+      stage('model');
       await setRemoteSessionModel(sessionId, model);
     }
     // Text-only prompts are typed into the agent's own terminal when this host
@@ -2004,18 +2052,24 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
     // left keystrokes behind is reported, never relayed on top (no double send).
     let sent = null;
     if (typeof content === 'string' && typeof deliverTyped === 'function') {
+      stage('typing');
       const typed = await deliverTyped(sessionId, content).catch((err) => ({
         delivered: false, fallback: true, reason: err?.message || String(err),
       }));
       if (typed.delivered) {
         sent = { ok: true, typed: true };
       } else if (!typed.fallback) {
+        stage('failed');
         ws.send(createNormalizedMessage({ kind: 'error', content: typed.error, sessionId, provider: 'claude' }));
         ws.send(createNormalizedMessage({ kind: 'complete', exitCode: 1, sessionId, provider: 'claude' }));
         return { sessionId };
       }
     }
-    if (!sent) sent = await sendMessage(sessionId, content);
+    if (!sent) {
+      stage('relaying');
+      sent = await sendMessage(sessionId, content);
+    }
+    stage(sent.ok ? 'delivered' : 'failed');
     if (sent.ok) {
       // Open the turn for the stall watchdog: if the subscribe socket is dead from
       // the start, NOTHING ever streams — the watchdog is then the only path that
@@ -2035,7 +2089,9 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
         ? 'This agent is offline — its session is archived or disconnected and can’t receive messages. Start/reconnect the agent, then try again.'
         : sent.authExpired
           ? `The Claude login on this host (${os.hostname()}) has expired, so it can’t reach the relay. Re-authenticate Claude there (run \`claude\` on that machine), then send again — no restart needed.`
-          : 'Couldn’t deliver the message to the agent (the relay rejected it). Please try again.';
+          : sent.timedOut
+            ? 'The relay did not confirm your message in time. Check the agent before resending — it may have arrived.'
+            : 'Couldn’t deliver the message to the agent (the relay rejected it). Please try again.';
       ws.send(createNormalizedMessage({ kind: 'error', content: reason, sessionId, provider: 'claude' }));
     }
   }

@@ -16,7 +16,7 @@ import {
 import { isAgentCaptureAllowed, listRemoteAgents } from './services/rc.service.js';
 import { landAttachments, fileReferralText } from './services/incoming-files.js';
 import { sessionsService } from './modules/providers/services/sessions.service.js';
-import { remoteSessionTypedInputService } from './modules/providers/index.js';
+import { createRemoteSendProgress, remoteSessionTypedInputService } from './modules/providers/index.js';
 import { createNormalizedMessage } from './shared/utils.js';
 import { notifyTurnCompleted, notifyNeedsInput } from './modules/notifications/index.js';
 import { setNeedsInputNotifier } from './remote-control/needs-input-notify.js';
@@ -177,6 +177,21 @@ export function isRemoteSession(sessionId) {
 export async function queryRemoteChannel(command, options, writer) {
   const opts = options || {};
   const sessionId = opts.remoteControl;
+  // Tell the sender at once that the server has the message, and what it is
+  // waiting on if delivery takes more than a moment — every step below can be
+  // slow (relay roster, file landing, model switch, terminal hook).
+  const progress = sessionId && writer
+    ? createRemoteSendProgress({ sessionId, send: (frame) => writer.send(createNormalizedMessage(frame)) })
+    : null;
+  progress?.received();
+  try {
+    return await runRemoteChannelQuery(command, opts, writer, sessionId, progress);
+  } finally {
+    progress?.finish(null); // no-op once the engine reported delivered / failed
+  }
+}
+
+async function runRemoteChannelQuery(command, opts, writer, sessionId, progress) {
   // Enforce the server-side capture policy: refuse to drive an agent this deployment
   // isn't allowed to surface (can't be bypassed with a crafted frame). The refusal
   // must be LOUD: this used to return void, so a mis-routed send (e.g. a peer-host
@@ -211,6 +226,7 @@ export async function queryRemoteChannel(command, options, writer) {
   const legacyInline = (Array.isArray(opts.images) ? opts.images : []).filter(
     (att) => att && typeof att.data === 'string' && !att.path,
   );
+  if (verified.length + legacyInline.length > 0) progress?.stage('files');
   const landed = await landAttachments(sessionId, [...verified, ...legacyInline]);
   if (landed && landed.length > 0) {
     outCommand = [command || '', fileReferralText(landed)].filter(Boolean).join('\n\n');
@@ -248,6 +264,10 @@ export async function queryRemoteChannel(command, options, writer) {
     // Type text prompts into the agent's terminal when this host can, so the
     // agent hears the person (not a peer); otherwise the engine relays.
     deliverTyped: remoteSessionTypedInputService.deliverPrompt,
+    onStage: (stage) => {
+      if (stage === 'delivered' || stage === 'failed') progress?.finish(stage);
+      else progress?.stage(stage);
+    },
   });
 }
 
