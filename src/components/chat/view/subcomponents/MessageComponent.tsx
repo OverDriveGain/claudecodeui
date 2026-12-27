@@ -168,7 +168,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
               /* MYMU: claude-like chat restyle (d8080f91) — keep on pulls */
-              <div className="group max-w-full rounded-2xl rounded-br-md bg-gray-100 px-3 py-2 text-gray-900 shadow-sm dark:bg-[#131313] dark:text-white sm:px-4">
+              <div className={`group max-w-full rounded-2xl rounded-br-md bg-gray-100 px-3 py-2 text-gray-900 shadow-sm dark:bg-[#131313] dark:text-white sm:px-4 ${message.sendFailed ? 'opacity-60' : ''}`}>
                 <div dir="auto" className="break-words font-sans text-[17px] italic">
                   <Markdown
                     breaks
@@ -180,6 +180,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs text-gray-500 dark:text-gray-400">
                   {shouldShowUserCopyControl && (
                     <MessageCopyControl content={userCopyContent} messageType="user" />
+                  )}
+                  {message.sendFailed && (
+                    <span data-send-failed className="font-medium not-italic text-red-600 dark:text-red-400">Not delivered</span>
                   )}
                   <span data-message-time title={fullTime} className="text-gray-500 dark:text-gray-400">{formattedTime}</span>
                 </div>

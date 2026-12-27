@@ -13,6 +13,7 @@ import {
   getSessionCwd,
   hasMultipleAccounts,
   getAccountErrors,
+  getSessionEventsCached,
 } from '@/remote-control/rc-client.js';
 // Live OpenCode agents (tenant-local `opencode serve` servers) merge into the
 // same roster so capture policy, per-user filtering, and every GUI surface
@@ -23,6 +24,7 @@ import {
   parseOcId,
   getOcSessionCwd,
   getOcAccountErrors,
+  getOcSessionRows,
 } from '@/remote-control/oc-client.js';
 // Live Codex agents (tenant-local `codex app-server` servers) — third harness
 // on the same roster, same policy surface.
@@ -52,6 +54,13 @@ import {
 import { currentAgentAllow, currentAgentDeny } from '@/services/user-context.js';
 import { resolveLocalSession, resolveLocalSessionCwd } from '@/services/local-sessions.js';
 import { getAgentIdentity } from '@/modules/agent-identity/index.js';
+import {
+  claudeContextWindow,
+  deriveOpenCodeContextUsage,
+  deriveRelayContextUsage,
+  registerAgentTokenLoader,
+  scheduleAgentTokenRefresh,
+} from '@/modules/agent-tokens/index.js';
 
 // Paging the whole fleet is heavier than a single request. The roster itself
 // changes slowly, but worker_status (the running dot) needs to feel live, and the
@@ -156,12 +165,54 @@ function parsePatterns(raw: string | undefined): RegExp[] {
   if (!raw) return [];
   return raw.split(',').map((s) => s.trim()).filter(Boolean).map(globToRegExp);
 }
+function captureDenies(title: string): boolean {
+  return parsePatterns(process.env.RC_AGENT_DENY).some((re) => re.test(title));
+}
 function captureAllows(title: string): boolean {
   const allow = parsePatterns(process.env.RC_AGENT_ALLOW);
-  const deny = parsePatterns(process.env.RC_AGENT_DENY);
-  if (deny.some((re) => re.test(title))) return false;
+  if (captureDenies(title)) return false;
   if (allow.length > 0 && !allow.some((re) => re.test(title))) return false;
   return true;
+}
+
+// Claude Code rewrites a session's relay title on its own (an auto-summary, or
+// "Asking a question" while a question card is up) and puts the name back a few
+// seconds later. The capture policy matches titles, so for those seconds a live
+// agent failed the policy: it left the roster and a send to it was refused
+// ("not allowed to drive this agent") although nothing about it had changed.
+// A relay session whose title passed the policy keeps that name for
+// TITLE_HOLD_MS after the title stops matching, as long as the session is still
+// listed and its new title is not explicitly denied. A real rename to a name
+// outside the policy therefore takes effect after the hold, not at once.
+/** A non-negative integer from the environment (0 allowed = feature off), else the default. */
+function envMs(name: string, fallback: number): number {
+  const raw = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(raw) && raw >= 0 ? raw : fallback;
+}
+const TITLE_HOLD_MS = envMs('RC_TITLE_HOLD_MS', 10 * 60_000);
+const passedTitles = new Map<string, { title: string; at: number; holding: boolean }>();
+
+// The other way a live session went missing: a listing that answered fine but
+// did not contain it. Relay sessions are never removed from the listing (ended
+// ones stay, archived), so a row seen moments ago and absent now is a relay
+// hiccup, not news. Such a row is carried over, as last seen, for
+// ROW_GRACE_MS; after that the listing is believed.
+const ROW_GRACE_MS = envMs('RC_ROW_GRACE_MS', 30_000);
+type SeenRow = RemoteAgent & { active: boolean; boundAt?: number };
+const seenRelayRows = new Map<string, { row: SeenRow; at: number; carried: boolean }>();
+
+/** The name a relay session keeps while its current title fails the policy, or null. */
+function heldTitle(sessionId: string, currentTitle: string, now: number): string | null {
+  const passed = passedTitles.get(sessionId);
+  if (!passed || now - passed.at >= TITLE_HOLD_MS || captureDenies(currentTitle)) return null;
+  if (!passed.holding) {
+    passed.holding = true;
+    // Lengths only: a rewritten title can be a summary of the conversation.
+    console.log('[rc] agent title changed; keeping its name', {
+      sessionId, agent: passed.title, newTitleLength: currentTitle.length,
+    });
+  }
+  return passed.title;
 }
 
 /**
@@ -286,6 +337,7 @@ async function refreshRoster(now: number): Promise<void> {
   } catch { /* registry unreadable → skip harness */ }
   if (!remoteControlEnabled()) {
     agentCache = { at: now, value: ocValue, sessions: ocValue };
+    refreshTokenFigures(ocValue);
     return;
   }
   try {
@@ -314,7 +366,38 @@ async function refreshRoster(now: number): Promise<void> {
       // slash-launched session ("/environment") must still match the "environment"
       // allow pattern, otherwise the live session is filtered out and only dead
       // older sessions remain.
-      .filter((s) => s.id && captureAllows(cleanAgentTitle(s.title)));
+      .flatMap((s): Mapped[] => {
+        if (!s.id) return [];
+        const clean = cleanAgentTitle(s.title);
+        if (captureAllows(clean)) {
+          // Only a name the relay title itself earned is held. A name given by an
+          // identity binding ends with the binding: its publisher moved it on.
+          if (s.boundAt === undefined) passedTitles.set(s.id, { title: s.title, at: now, holding: false });
+          return [s];
+        }
+        const held = heldTitle(s.id, clean, now);
+        return held ? [{ ...s, title: held }] : [];
+      });
+    for (const [id, passed] of passedTitles) {
+      if (now - passed.at >= TITLE_HOLD_MS) passedTitles.delete(id);
+    }
+    // Rows the policy showed a moment ago that this listing left out entirely.
+    const listedIds = new Set(rows.map((s) => String(s.id ?? '')));
+    const shownIds = new Set(mapped.map((s) => s.id));
+    for (const s of mapped) seenRelayRows.set(s.id, { row: s, at: now, carried: false });
+    for (const [id, seen] of seenRelayRows) {
+      if (listedIds.has(id) || now - seen.at >= ROW_GRACE_MS) {
+        if (!shownIds.has(id)) seenRelayRows.delete(id);
+        continue;
+      }
+      if (!seen.carried) {
+        seen.carried = true;
+        console.log('[rc] relay listing omitted a session seen moments ago; keeping it', {
+          sessionId: id, agent: seen.row.title, listed: rows.length,
+        });
+      }
+      mapped.push(seen.row);
+    }
 
     // One agent has many sessions (each restart makes a new one). Collapse to one
     // leaf per agent, keyed on the CLEANED TITLE (the capture filter guarantees every
@@ -359,10 +442,37 @@ async function refreshRoster(now: number): Promise<void> {
         .map(({ boundAt: _boundAt, ...a }) => ({ ...a, title: cleanAgentTitle(a.title) || a.title }))
         .concat(ocValue),
     };
+    refreshTokenFigures(value);
   } catch {
     // Relay unreachable or timed out: the last good list stays, and its age is
-    // left alone so the next call tries again.
+    // left alone so the next call tries again. With no list at all yet (cold
+    // start), the local harness agents still show; `at: 0` keeps every call
+    // retrying, and listedRelaySuffixes === null tells checkAgentCapture the
+    // relay part is unknown rather than empty.
+    if (!agentCache) agentCache = { at: 0, value: ocValue, sessions: ocValue };
   }
+}
+
+let tokenLoadersRegistered = false;
+/**
+ * Hand the roster to the background token-figure refresher (never awaited). The
+ * loaders read what the server caches anyway: the relay transcript for claude
+ * sessions, the agent's own message rows for OpenCode. Codex, Kimi and Vibe
+ * expose no context figure in their history, so they stay null.
+ */
+function refreshTokenFigures(rows: RemoteAgent[]): void {
+  try {
+    if (!tokenLoadersRegistered) {
+      tokenLoadersRegistered = true;
+      registerAgentTokenLoader(['cse_', 'session_'], async (sessionId) => {
+        const usage = deriveRelayContextUsage(await getSessionEventsCached(sessionId));
+        return usage ? { usedTokens: usage.usedTokens, contextWindow: usage.windowTokens } : { usedTokens: null, contextWindow: claudeContextWindow() };
+      });
+      registerAgentTokenLoader(['ocs_'], async (sessionId) =>
+        deriveOpenCodeContextUsage(await getOcSessionRows(sessionId)));
+    }
+    scheduleAgentTokenRefresh(rows);
+  } catch { /* the figure is a nicety; the roster must not fail over it */ }
 }
 
 /**
@@ -370,6 +480,27 @@ async function refreshRoster(now: number): Promise<void> {
  * history so the policy can't be bypassed by guessing a cse_ id from the browser.
  */
 export async function isAgentCaptureAllowed(sessionId: string): Promise<boolean> {
+  return (await checkAgentCapture(sessionId)) === 'allowed';
+}
+
+/**
+ * The capture verdict with its reason, for the send path: 'allowed', 'not_listed'
+ * (a roster was fetched and the policy does not show this session), or
+ * 'roster_unavailable' (a relay session, and this server has not managed to
+ * fetch a relay listing since it started — unknown, not forbidden). A listing
+ * that fails later never lands here: the last good roster keeps answering.
+ * Consumer: rc-channel (refusal wording + the `reason` of its failed frame).
+ */
+export async function checkAgentCapture(
+  sessionId: string,
+): Promise<'allowed' | 'not_listed' | 'roster_unavailable'> {
+  if (!sessionId) return 'not_listed';
+  if (await isSessionInRoster(sessionId)) return 'allowed';
+  const relayId = /^(?:cse_|session_)/.test(sessionId);
+  return relayId && remoteControlEnabled() && listedRelaySuffixes === null ? 'roster_unavailable' : 'not_listed';
+}
+
+async function isSessionInRoster(sessionId: string): Promise<boolean> {
   const agents = await listRemoteAgents(); // refreshes the cache (TTL-guarded)
   if (agents.some((a) => a.id === sessionId)) return true;
   // OpenCode: the policy is per-agent — any session of a visible agent (older

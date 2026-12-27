@@ -20,7 +20,8 @@ import { getCxSessionRows, normalizeCxItems } from '@/remote-control/cx-client.j
 import { getKmSessionRows, normalizeKmItems } from '@/remote-control/km-client.js';
 import { getVbSessionRows, normalizeVbEntries } from '@/remote-control/vb-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
-import { deriveContextUsage, usageContextTokens } from '@/modules/providers/list/claude/claude-sessions.provider.js';
+import { usageContextTokens } from '@/modules/providers/list/claude/claude-sessions.provider.js';
+import { deriveRelayContextUsage, recordAgentTokenUsage } from '@/modules/agent-tokens/index.js';
 import { currentAgentAllow, currentLinuxUser, isNameAllowedForUser, isNameDeniedForUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
 
 type CreateAppSessionResult = {
@@ -427,7 +428,10 @@ export const sessionsService = {
         if (msg.kind !== 'tool_result') total += 1;
       }
 
-      const context = deriveContextUsage(events) ?? undefined;
+      // Same derivation the roster's token figure uses (current conversation
+      // only, main thread only) — and every history read refreshes that figure.
+      const context = deriveRelayContextUsage(events) ?? undefined;
+      if (context) recordAgentTokenUsage(sessionId, { usedTokens: context.usedTokens, contextWindow: context.windowTokens });
       const openTurn = deriveOpenTurn(events) ?? undefined;
       const turnStartedAt = openTurn?.turnStartedAt;
       const turnStartContextTokens = openTurn?.turnStartContextTokens;

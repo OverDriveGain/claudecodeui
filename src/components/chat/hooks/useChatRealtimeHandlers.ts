@@ -324,6 +324,11 @@ export function useChatRealtimeHandlers({
               onSessionProcessing?.(sid, { statusText: msg.message });
             } else if (msg.sendState === 'delivered') {
               onSessionProcessing?.(sid, { statusText: null });
+            } else if (msg.sendState === 'failed'
+              && msg.reason !== 'terminal_failed' && msg.reason !== 'relay_timeout') {
+              // Certainly not delivered (those two reasons mean "unconfirmed"):
+              // say so on the bubble itself.
+              sessionStore.markLocalSendFailed(sid);
             }
           } else if (msg.text && sid) {
             onSessionProcessing?.(sid, {

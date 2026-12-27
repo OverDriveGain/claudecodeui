@@ -2,6 +2,18 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.53] — MyMu (2026-12-27)
+
+### Added
+- **Context-token count in the agent status poll.** Every entry of `GET /api/projects/agent-status` now carries `usedTokens` and `contextWindow`, always present, `null` when not known. `usedTokens` is the figure history reports as `context.usedTokens`. A client no longer needs one history request per agent to show the context meter. The server keeps the figure in memory per session id and updates it from the live stream, from any history read, and from a background reader (two at a time) that seeds sessions it has not read and re-reads a session when its last-activity time moves. Claude agents report both fields, OpenCode agents `usedTokens` only; Codex, Kimi and Vibe stay `null` (their history carries no context figure).
+- **A failed send says so in a machine-readable way.** The `sendState:"failed"` status frame now carries `reason` (`not_allowed`, `roster_unavailable`, `terminal_failed`, `offline`, `auth_expired`, `relay_timeout`, `relay_rejected`) and is also sent when a send is refused, before the `error` and `complete` frames, for all five agent kinds. `terminal_failed` and `relay_timeout` mean the message may have arrived.
+
+### Fixed
+- **A send to a live agent could be refused as "not allowed to drive this agent" by the agent's own host.** The capture policy matches session titles, and the check used whatever one relay listing said at that instant. A session now keeps the name that passed the policy for 10 minutes after its relay title changes (Claude Code rewrites titles on its own), unless the new title is explicitly denied; a session missing from one otherwise good listing is kept for 30 seconds; and a listing cut short by a relay error or rate limit no longer replaces the last good one. Each of these cases writes one log line when it happens.
+- A server that has not been able to fetch any agent list since it started answers a send with "has not been able to load its agent list yet" (`roster_unavailable`) instead of "not allowed", and still lists its local OpenCode, Codex, Kimi and Vibe agents.
+- **Web chat: a refused message no longer leaves two identical bubbles after a resend.** The refused bubble is marked "Not delivered" and the resend gets its own bubble.
+- History's `context.usedTokens` for a Claude agent now ignores a subagent's own usage and reads 0 after `/clear` until the next reply, matching the new status field.
+
 ## [1.37.52] — MyMu (2026-12-27)
 
 ### Fixed

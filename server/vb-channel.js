@@ -38,6 +38,8 @@ export async function queryVbChannel(command, options, writer) {
   if (!sessionId || !(await isAgentCaptureAllowed(sessionId))) {
     console.warn('[vb-channel] refused out-of-scope drive', { sessionId: sessionId || null });
     if (sessionId && writer) {
+      // Machine-readable outcome first, so a client can mark the bubble "not delivered".
+      writer.send(createNormalizedMessage({ kind: 'status', sendState: 'failed', reason: 'not_allowed', sessionId, provider: 'vibe' }));
       writer.send(createNormalizedMessage({
         kind: 'error',
         content: 'Message not delivered: this server is not allowed to drive this agent.',

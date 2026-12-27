@@ -13,7 +13,7 @@ import {
   isActiveRemoteSession,
   emitOutstandingPermission,
 } from './remote-control/rc-client.js';
-import { isAgentCaptureAllowed, listRemoteAgents } from './services/rc.service.js';
+import { checkAgentCapture, isAgentCaptureAllowed, listRemoteAgents } from './services/rc.service.js';
 import { landAttachments, fileReferralText } from './services/incoming-files.js';
 import { sessionsService } from './modules/providers/services/sessions.service.js';
 import { createRemoteSendProgress, remoteSessionTypedInputService } from './modules/providers/index.js';
@@ -197,13 +197,19 @@ async function runRemoteChannelQuery(command, opts, writer, sessionId, progress)
   // must be LOUD: this used to return void, so a mis-routed send (e.g. a peer-host
   // agent whose message landed on the primary that denies it) vanished while the
   // client showed a working loader forever.
-  if (!sessionId || !(await isAgentCaptureAllowed(sessionId))) {
-    console.warn('[rc-channel] refused out-of-scope drive', { sessionId: sessionId || null });
+  const capture = sessionId ? await checkAgentCapture(sessionId) : 'not_listed';
+  if (capture !== 'allowed') {
+    console.warn('[rc-channel] refused out-of-scope drive', { sessionId: sessionId || null, reason: capture });
     if (sessionId && writer) {
+      // First the machine-readable outcome, so a client can mark that bubble
+      // "not delivered" instead of leaving it looking sent; then the words.
+      progress?.finish('failed', capture === 'roster_unavailable' ? 'roster_unavailable' : 'not_allowed');
       writer.send(createNormalizedMessage({
         kind: 'error',
-        content: 'Message not delivered: this server is not allowed to drive this agent. '
-          + 'The agent likely runs on another host — check its host pin and that you are logged into that host.',
+        content: capture === 'roster_unavailable'
+          ? 'Message not delivered: this server has not been able to load its agent list yet. Try again in a moment.'
+          : 'Message not delivered: this server is not allowed to drive this agent. '
+            + 'The agent likely runs on another host — check its host pin and that you are logged into that host.',
         sessionId,
         provider: 'claude',
       }));
@@ -264,8 +270,8 @@ async function runRemoteChannelQuery(command, opts, writer, sessionId, progress)
     // Type text prompts into the agent's terminal when this host can, so the
     // agent hears the person (not a peer); otherwise the engine relays.
     deliverTyped: remoteSessionTypedInputService.deliverPrompt,
-    onStage: (stage) => {
-      if (stage === 'delivered' || stage === 'failed') progress?.finish(stage);
+    onStage: (stage, reason) => {
+      if (stage === 'delivered' || stage === 'failed') progress?.finish(stage, reason);
       else progress?.stage(stage);
     },
   });

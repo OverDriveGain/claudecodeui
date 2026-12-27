@@ -41,6 +41,8 @@ export interface SubagentChildTool {
 export interface ChatMessage {
   /** MYMU: harness-injected user-role content (skill payloads) — context chip, not a bubble. */
   isInjected?: boolean;
+  /** MYMU: an own message the server reported as not delivered to the agent. */
+  sendFailed?: boolean;
   type: string;
   content?: string;
   displayText?: string;

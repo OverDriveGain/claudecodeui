@@ -49,6 +49,8 @@ export type MessageKind =
 export interface NormalizedMessage {
   /** MYMU: harness-injected user-role row (skill payloads) — renders as a context chip. */
   isInjected?: boolean;
+  /** MYMU: an own message the server reported as NOT delivered to the agent. */
+  sendFailed?: boolean;
   id: string;
   sessionId: string;
   timestamp: string;
@@ -955,6 +957,30 @@ export function useSessionStore() {
   }, []);
 
   /**
+   * MYMU: the server refused or failed to deliver the newest own message of a
+   * session (send-progress frame `sendState: 'failed'`). Mark its optimistic row
+   * "not delivered" and take it out of the `local_` id space: a resend of the same
+   * text then gets its own row, and the echo of that resend reconciles onto the
+   * resend, not onto this dead one — which used to leave two identical bubbles
+   * until the next history fetch.
+   */
+  const markLocalSendFailed = useCallback((sessionId: string) => {
+    const slot = storeRef.current.get(sessionId);
+    if (!slot) return;
+    for (let i = slot.realtimeMessages.length - 1; i >= 0; i--) {
+      const m = slot.realtimeMessages[i];
+      if (String(m.id).startsWith('local_') && m.kind === 'text' && m.role === 'user') {
+        const next = [...slot.realtimeMessages];
+        next[i] = { ...m, id: String(m.id).replace(/^local_/, 'unsent_'), sendFailed: true };
+        slot.realtimeMessages = next;
+        recomputeMergedIfNeeded(slot);
+        notify(sessionId);
+        return;
+      }
+    }
+  }, [notify]);
+
+  /**
    * Get session slot (for status, pagination info, etc.).
    */
   const getSessionSlot = useCallback((sessionId: string): SessionSlot | undefined => {
@@ -977,11 +1003,12 @@ export function useSessionStore() {
     clearRealtime,
     getMessages,
     getSessionSlot,
+    markLocalSendFailed,
   }), [
     getSlot, has, fetchFromServer, fetchMore,
     appendRealtime, appendRealtimeBatch, refreshLatestFromServer,
     setActiveSession, setStatus, isStale, updateStreaming, finalizeStreaming,
-    clearRealtime, getMessages, getSessionSlot,
+    clearRealtime, getMessages, getSessionSlot, markLocalSendFailed,
   ]);
 }
 

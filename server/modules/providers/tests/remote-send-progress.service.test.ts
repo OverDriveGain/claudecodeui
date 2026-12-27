@@ -53,3 +53,18 @@ test('a refused send ends quietly and a throwing socket never breaks the send', 
   await sleep(20);
   broken.finish('delivered');
 });
+
+test('a failed send carries its machine-readable reason; a delivered one never does', () => {
+  const refused = harness();
+  refused.progress.received();
+  refused.progress.finish('failed', 'not_allowed');
+  assert.deepEqual(refused.states(), ['received', 'failed']);
+  assert.equal(refused.frames[1].reason, 'not_allowed');
+  assert.equal(refused.frames[1].kind, 'status');
+  assert.equal('text' in refused.frames[1], false);
+
+  const sent = harness();
+  sent.progress.received();
+  sent.progress.finish('delivered', 'ignored');
+  assert.equal('reason' in sent.frames[1], false);
+});

@@ -37,6 +37,7 @@ import crypto from 'crypto';
 import WebSocket from 'ws';
 
 import { createNormalizedMessage } from '@/shared/utils.js';
+import { observeAgentEvent } from '@/modules/agent-tokens/index.js';
 import { noteNeedsInputFrame, rememberWatcher } from './needs-input-notify.js';
 
 const BASE = process.env.RC_BASE_URL || 'https://api.anthropic.com';
@@ -561,15 +562,22 @@ async function listAgentsForAccount(account, { pageSize, maxPages }) {
       try {
         r = await relayFetch(url, { headers: headers(account) });
         j = r.ok ? await r.json() : null;
+        // A relay hiccup (rate limit, 5xx) gets the same single retry.
+        if (!r.ok && (r.status === 429 || r.status >= 500) && attempt < 1) continue;
         break;
       } catch (err) {
-        if (attempt >= 1) return { rows, error: { status: 0, message: err?.message || 'network error' } };
+        if (attempt >= 1) return { rows, error: { status: 0, message: err?.message || 'network error', incomplete: true } };
       }
     }
     if (!r.ok) {
       const body = await r.text().catch(() => '');
-      // Partial page-through already yielded rows — keep them, note the error.
-      return { rows, error: { status: r.status, message: body.slice(0, 200) } };
+      // `incomplete` = this is not a verdict on the account (a rate limit, a
+      // relay error, or a failure after earlier pages answered): the rows so far
+      // are a listing cut short. listAgents throws on it so the caller keeps its
+      // last good roster — a cut-short list replaced it before, and every agent
+      // on the missing pages read as "not allowed" until the next refresh.
+      const incomplete = i > 0 || r.status === 429 || r.status >= 500;
+      return { rows, error: { status: r.status, message: body.slice(0, 200), incomplete } };
     }
     const batch = j.data || [];
     rows.push(...batch);
@@ -601,8 +609,8 @@ export async function listAgents({ pageSize = 200, maxPages = 8 } = {}) {
     }
   });
   lastListErrors = errors;
-  const unreachable = [...errors.values()].find((e) => e.status === 0);
-  if (unreachable) throw new Error(`listAgents: relay did not answer (${unreachable.message})`);
+  const unreachable = [...errors.values()].find((e) => e.status === 0 || e.incomplete);
+  if (unreachable) throw new Error(`listAgents: relay listing incomplete (${unreachable.status}: ${unreachable.message})`);
   // Every account failed AND produced nothing → throw so the caller (rc.service)
   // serves its last-good cache, exactly as the single-account path did before.
   if (out.length === 0 && errors.size === accounts.length && accounts.length > 0) {
@@ -1452,6 +1460,8 @@ async function openRemoteUpstream(sessionId, entry) {
     // "the cache is just behind the live stream". `result` closes the turn; an ack
     // frame opens nothing; everything else means the agent is mid-turn.
     entry.lastUpstreamAt = Date.now();
+    // Keep the roster's context-token figure current from the stream itself.
+    observeAgentEvent(sessionId, m);
     if (m.uuid) {
       entry.seenEventUuids.add(m.uuid);
       if (entry.seenEventUuids.size > RC_SEEN_UUIDS_MAX) {
@@ -1994,11 +2004,12 @@ export async function waitForConversationReset(sessionId, { afterUuid = null, si
 /**
  * `onStage(stage)` (optional) is told where a send is on its way to the agent:
  * 'model' (applying a composer model pick), 'typing' (terminal hook running),
- * 'relaying' (POST to the relay), then 'delivered' or 'failed'. Consumer:
+ * 'relaying' (POST to the relay), then 'delivered' or 'failed' (+ a reason word:
+ * terminal_failed | offline | auth_expired | relay_timeout | relay_rejected). Consumer:
  * rc-channel, which turns a slow stage into a "waiting" frame for the client.
  */
 export async function driveRemoteSession({ ws, sessionId, command, images, normalize, model, onTurnComplete, deliverTyped = null, onStage = null }) {
-  const stage = (name) => { try { onStage?.(name); } catch { /* reporting only */ } };
+  const stage = (name, reason) => { try { onStage?.(name, reason); } catch { /* reporting only */ } };
   if (typeof ws.setSessionId === 'function') ws.setSessionId(sessionId);
   // Announce the session id so the GUI binds its view to it (it opened the agent
   // leaf with no session id yet).
@@ -2059,7 +2070,7 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
       if (typed.delivered) {
         sent = { ok: true, typed: true };
       } else if (!typed.fallback) {
-        stage('failed');
+        stage('failed', 'terminal_failed');
         ws.send(createNormalizedMessage({ kind: 'error', content: typed.error, sessionId, provider: 'claude' }));
         ws.send(createNormalizedMessage({ kind: 'complete', exitCode: 1, sessionId, provider: 'claude' }));
         return { sessionId };
@@ -2069,7 +2080,12 @@ export async function driveRemoteSession({ ws, sessionId, command, images, norma
       stage('relaying');
       sent = await sendMessage(sessionId, content);
     }
-    stage(sent.ok ? 'delivered' : 'failed');
+    if (sent.ok) stage('delivered');
+    else {
+      stage('failed', sent.notActive ? 'offline'
+        : sent.authExpired ? 'auth_expired'
+          : sent.timedOut ? 'relay_timeout' : 'relay_rejected');
+    }
     if (sent.ok) {
       // Open the turn for the stall watchdog: if the subscribe socket is dead from
       // the start, NOTHING ever streams — the watchdog is then the only path that

@@ -13,7 +13,12 @@
  *                          say what it waits on, `heldMs` for how long. Sent
  *                          again when the stage changes while still held.
  *   sendState 'delivered'  the agent's terminal or the relay took it
- *   sendState 'failed'     it was not delivered (an `error` frame says why)
+ *   sendState 'failed'     it was not delivered (an `error` frame says why);
+ *                          `reason` is a short machine word: not_allowed |
+ *                          roster_unavailable | terminal_failed | offline |
+ *                          auth_expired | relay_timeout | relay_rejected.
+ *                          terminal_failed and relay_timeout mean "unconfirmed":
+ *                          the message may have reached the agent.
  */
 
 /** A step of the send path that can take time. */
@@ -72,12 +77,12 @@ export function createRemoteSendProgress({ sessionId, send, holdAfterMs = 2000 }
       if (held) emitHeld();
     },
     /** `null` ends the report without a frame (the send was refused or was no prompt). */
-    finish(outcome: 'delivered' | 'failed' | null): void {
+    finish(outcome: 'delivered' | 'failed' | null, reason?: string): void {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
       timer = null;
-      if (outcome) emit(outcome, { heldMs: Date.now() - startedAt });
+      if (outcome) emit(outcome, { heldMs: Date.now() - startedAt, ...(outcome === 'failed' && reason ? { reason } : {}) });
     },
   };
 }

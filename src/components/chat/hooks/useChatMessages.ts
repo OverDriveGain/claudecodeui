@@ -127,6 +127,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
               images,
               files,
               isInjected: msg.isInjected, // MYMU: harness-injected rows render as context chips
+              sendFailed: msg.sendFailed, // MYMU: the server reported it not delivered
               ...sharedMetadata,
             });
           }
