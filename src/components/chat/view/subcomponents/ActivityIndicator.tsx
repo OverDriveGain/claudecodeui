@@ -86,17 +86,21 @@ export default function ActivityIndicator({ activity, onAbort, isInputFocused = 
       }`}
     >
       <div className="flex items-end justify-between gap-2">
-        <div className={`${tabSurfaceClassName} gap-2`}>
+        {/* A long status line (the server's "Still sending: …") is cut with an
+            ellipsis on one line; the elapsed time and Stop keep their width. */}
+        <div className={`${tabSurfaceClassName} min-w-0 gap-2`} data-testid="chat-activity-tab">
           <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary" aria-hidden />
-          <Shimmer className="font-medium">{`${label}…`}</Shimmer>
-          <span className="tabular-nums text-muted-foreground/60">{elapsedLabel}</span>
+          <span className="min-w-0 flex-1" title={label} data-testid="chat-activity-label">
+            <Shimmer className="block truncate font-medium">{`${label}…`}</Shimmer>
+          </span>
+          <span className="shrink-0 tabular-nums text-muted-foreground/60" data-testid="chat-activity-elapsed">{elapsedLabel}</span>
         </div>
 
         {renderedActivity.canInterrupt && onAbort && (
           <button
             type="button"
             onClick={onAbort}
-            className={`${tabSurfaceClassName} pointer-events-auto gap-1.5 text-muted-foreground hover:bg-card hover:text-destructive`}
+            className={`${tabSurfaceClassName} pointer-events-auto shrink-0 gap-1.5 text-muted-foreground hover:bg-card hover:text-destructive`}
             aria-label={t('claudeStatus.stop', { defaultValue: 'Stop' })}
           >
             <svg className="h-2.5 w-2.5 fill-current" viewBox="0 0 24 24" aria-hidden>

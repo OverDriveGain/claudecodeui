@@ -222,6 +222,20 @@ export default function CodeEditorMediaPreview({
           </svg>
         </a>
       )}
+      {currentUrl && (
+        <a
+          href={currentUrl}
+          download={file.name}
+          data-testid="media-preview-download"
+          className="flex items-center justify-center rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white"
+          aria-label={`Download ${file.name}`}
+          title={`Download ${file.name}`}
+        >
+          <svg aria-hidden="true" className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3" />
+          </svg>
+        </a>
+      )}
       {!isSidebar && (
         <button
           type="button"

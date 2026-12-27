@@ -5,6 +5,8 @@ import { api } from '../utils/api';
 import type { ServerEvent } from '../contexts/WebSocketContext';
 import { sessionActivityStore } from '../stores/useSessionActivityStore';
 import { agentHealthStore, type AgentAccountError } from '../stores/agentHealthStore';
+import { setAgentStatusFigures } from '../stores/agentStatusStore';
+import type { AgentStatusFigures } from '../stores/agentStatusStore';
 import {
   listRemoteHosts,
   registerHostOwnership,
@@ -834,7 +836,7 @@ export function useProjectsState({
         const response = host ? await api.agentStatusFor(host) : await api.agentStatus();
         if (!response.ok) return;
         const data = (await response.json()) as {
-          agents?: Array<{ id: string; running: boolean; connected: boolean }>;
+          agents?: Array<{ id: string; running: boolean; connected: boolean } & Partial<AgentStatusFigures>>;
           accountErrors?: AgentAccountError[];
         };
         const byId = new Map((data.agents ?? []).map((a) => [a.id, a]));
@@ -843,6 +845,9 @@ export function useProjectsState({
         // needs it when a reader login dies and the agent list silently degrades.
         // (Primary host only; a peer's reader problems are that host's story.)
         if (!host) agentHealthStore.setAccountErrors(data.accountErrors ?? []);
+        // Token count, usage limit, background work and next wake-up per agent:
+        // the agents list and the composer read them from this store.
+        setAgentStatusFigures(host?.key ?? null, data.agents ?? []);
         const hostUrl = host?.key ?? null; // tenant key
         setProjects((prev) => {
           let changed = false;

@@ -11,6 +11,7 @@ import type {
 } from '../../types/types';
 import { formatUsageLimitText, stripProposedPlanEnvelope } from '../../utils/chatFormatting';
 import { formatMessageTimestamp, formatMessageTimestampFull } from '../../../../utils/dateUtils';
+import ArtifactLinkCards from './ArtifactLinkCards';
 import { useMinuteNow } from '../../../../hooks/useMinuteNow';
 import type { Project } from '../../../../types/app';
 import { ToolRenderer, ToolErrorDisplay, shouldHideToolResult } from '../../tools';
@@ -447,9 +448,12 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
 
                   // Normal rendering for non-JSON content
                   return message.type === 'assistant' ? (
-                    <Markdown className="prose prose-base text-[17px] prose-gray max-w-none font-serif leading-[1.5] [&_p]:!leading-[1.5] dark:prose-invert">
-                      {content}
-                    </Markdown>
+                    <>
+                      <Markdown className="prose prose-base text-[17px] prose-gray max-w-none font-serif leading-[1.5] [&_p]:!leading-[1.5] dark:prose-invert">
+                        {content}
+                      </Markdown>
+                      <ArtifactLinkCards text={content} />
+                    </>
                   ) : (
                     <div className="whitespace-pre-wrap">
                       {content}

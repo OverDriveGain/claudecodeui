@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { authenticatedFetch } from '../../../utils/api';
+import { hostForSession, useSessionHostKey } from '../../../utils/remoteHosts';
 import type { PendingPermissionRequest, PermissionMode } from '../types/types';
 import { isLiveAgentSessionId, isLiveHarnessProvider, liveAgentProviderOf, sessionAcceptsEffort } from '../../../utils/liveAgents';
 import type {
@@ -577,6 +578,9 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   // decides them), so the picker reads the catalog for the OPEN agent instead of
   // this host's per-provider one. Kept apart from `providerModelCatalog` so an
   // agent's list never rewrites the user's local-chat default.
+  // Which connected account owns the open session; the model list and the
+  // active model are re-read once that is known (a link opened cold).
+  const selectedSessionHostKey = useSessionHostKey(selectedSessionId);
   const [agentModelCatalog, setAgentModelCatalog] = useState<{
     sessionKey: string;
     models: ProviderModelsDefinition;
@@ -593,8 +597,11 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     const targetSessionKey = getSessionSelectionKey(targetProvider, selectedSessionId);
     const loadAgentModels = async () => {
       try {
+        // An agent on another signed-in account is asked on its own host.
         const response = await authenticatedFetch(
           `/api/providers/${targetProvider}/models?sessionId=${encodeURIComponent(selectedSessionId)}`,
+          {},
+          hostForSession(selectedSessionId),
         );
         const body = (await response.json()) as ProviderModelsApiResponse;
         if (cancelled || !body.success || !body.data?.models) {
@@ -610,7 +617,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     return () => {
       cancelled = true;
     };
-  }, [isLiveAgentSession, selectedSessionId, selectedSessionProvider]);
+  }, [isLiveAgentSession, selectedSessionId, selectedSessionProvider, selectedSessionHostKey]);
 
   /** The open live agent's own catalog, once loaded for exactly this session. */
   const activeAgentModels = isLiveAgentSession && agentModelCatalog && agentModelCatalog.sessionKey === selectedSessionKey
@@ -634,6 +641,8 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
       try {
         const response = await authenticatedFetch(
           `/api/providers/${targetProvider}/sessions/${encodeURIComponent(selectedSessionId)}/active-model`,
+          {},
+          hostForSession(selectedSessionId),
         );
         const body = (await response.json()) as SessionSelectionApiResponse;
         if (
@@ -677,7 +686,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     return () => {
       cancelled = true;
     };
-  }, [selectedSessionId, selectedSessionProvider, sessionSelectionRefreshToken]);
+  }, [selectedSessionId, selectedSessionProvider, sessionSelectionRefreshToken, selectedSessionHostKey]);
 
   /**
    * Applies a model choice.
@@ -750,6 +759,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
           method: 'POST',
           body: JSON.stringify({ model }),
         },
+        hostForSession(normalizedSessionId),
       );
       body = (await response.json().catch(() => ({}))) as SessionSelectionApiResponse;
     } catch (error) {
@@ -817,6 +827,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
           method: 'POST',
           body: JSON.stringify({ effort }),
         },
+        hostForSession(normalizedSessionId),
       );
       const body = (await response.json().catch(() => ({}))) as SessionSelectionApiResponse;
       if (!response.ok || !body.success) {

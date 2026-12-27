@@ -32,6 +32,7 @@ import type {
 } from '../types/types';
 import type { Project, ProjectSession, LLMProvider, ProviderModelOption } from '../../../types/app';
 import { escapeRegExp } from '../utils/chatFormatting';
+import { fitPhotoForAgent } from '../../../utils/photoFit';
 
 import { useFileMentions } from './useFileMentions';
 import { type SlashCommand, useSlashCommands } from './useSlashCommands';
@@ -623,8 +624,13 @@ export function useChatComposerState({
   }, []);
 
   const handleAttachmentFiles = useCallback(
-    (files: File[]) => {
+    async (pickedFiles: File[]) => {
       const capLabel = formatByteCap(attachmentLimitBytes);
+      // A photo too large for the agent's model is shrunk here, silently, the
+      // way the phone apps do it; everything else passes through unchanged.
+      const files = await Promise.all(
+        pickedFiles.map((file) => (file && typeof file === 'object' ? fitPhotoForAgent(file) : file)),
+      );
       const validFiles = files.filter((file) => {
         try {
           if (!file || typeof file !== 'object') {

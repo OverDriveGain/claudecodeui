@@ -12,6 +12,52 @@ import { api } from '../../../../utils/api';
 import { liveAgentProviderOf } from '../../../../utils/liveAgents';
 import { useRemoteHosts } from '../../../../utils/remoteHosts';
 import { agentHostKey, hostKeyLabel, toggleHostHidden, useHiddenHosts } from '../../../../utils/hostFocus';
+import { formatTokenCount, useAgentStatusFigures } from '../../../../stores/agentStatusStore';
+
+const clock = (iso: string | null): string | null => {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+};
+
+/** The small line under an agent's name: usage limit, background work, next wake-up. */
+function AgentStatusLine({ hostKey, sessionId }: { hostKey: string; sessionId: string }) {
+  const figures = useAgentStatusFigures(hostKey, sessionId);
+  if (!figures) return null;
+  const parts: Array<{ key: string; text: string; tone?: string }> = [];
+  if (figures.limit) {
+    const at = clock(figures.limit.resetsAt);
+    parts.push(figures.limit.state === 'reached'
+      ? { key: 'limit', text: at ? `Limit reached · resets ${at}` : 'Limit reached', tone: 'text-red-600 dark:text-red-400' }
+      : { key: 'limit', text: at ? `Near limit · resets ${at}` : 'Near limit', tone: 'text-amber-600 dark:text-amber-400' });
+  }
+  if (figures.background > 0) parts.push({ key: 'background', text: `${figures.background} in background` });
+  const wake = clock(figures.nextWakeAt);
+  if (wake) parts.push({ key: 'wake', text: `Wakes ${wake}` });
+  if (parts.length === 0) return null;
+  return (
+    <span data-testid="agent-row-status" className="block truncate text-[11px] leading-tight text-muted-foreground">
+      {parts.map((part, index) => (
+        <span key={part.key} className={part.tone}>{index > 0 ? ' · ' : ''}{part.text}</span>
+      ))}
+    </span>
+  );
+}
+
+/** Context tokens the agent holds, right-aligned in a fixed-width slot so nothing shifts. */
+function AgentTokenCount({ hostKey, sessionId }: { hostKey: string; sessionId: string }) {
+  const figures = useAgentStatusFigures(hostKey, sessionId);
+  const used = figures?.usedTokens;
+  return (
+    <span
+      data-testid="agent-row-tokens"
+      title={typeof used === 'number' ? `${used.toLocaleString()} tokens in context` : undefined}
+      className="w-9 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground"
+    >
+      {typeof used === 'number' && used > 0 ? formatTokenCount(used) : ''}
+    </span>
+  );
+}
 
 /** The harness behind a live agent session, from its id prefix (claude relay otherwise). */
 const agentProviderOf = (sessionId: string): string => liveAgentProviderOf(sessionId) ?? 'claude';
@@ -171,14 +217,18 @@ export default function AgentsList({
                     )}
                   />
                 )}
-                <span className="truncate">{agent.displayName}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{agent.displayName}</span>
+                  <AgentStatusLine hostKey={agentHostKey(agent)} sessionId={session.id} />
+                </span>
+                <AgentTokenCount hostKey={agentHostKey(agent)} sessionId={session.id} />
                 {showHostLabels ? (
                   <span className="shrink-0 rounded bg-primary/10 px-1 text-[10px] font-medium text-primary/80">
                     {hostKeyLabel(agentHostKey(agent), primaryLabel)}
                   </span>
                 ) : null}
                 {agent.remoteAccount ? (
-                  <span className="ml-auto shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                  <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
                     {agent.remoteAccount}
                   </span>
                 ) : null}
@@ -189,7 +239,7 @@ export default function AgentsList({
                     disabled={isStarting}
                     className={cn(
                       'inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50',
-                      agent.remoteAccount || onHideAgent ? '' : 'ml-auto',
+                      '',
                     )}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -208,7 +258,7 @@ export default function AgentsList({
                     title={t('agents.hide', { defaultValue: 'Remove from view' })}
                     className={cn(
                       'shrink-0 rounded p-0.5 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100',
-                      !agent.remoteAccount && !isOffline ? 'ml-auto' : '',
+                      '',
                     )}
                     onClick={(e) => {
                       e.stopPropagation();

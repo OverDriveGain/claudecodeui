@@ -15,6 +15,7 @@ import {
 
 import { useWebSocket } from '../../../../contexts/WebSocketContext';
 import { authenticatedFetch } from '../../../../utils/api';
+import { hostForSession, useSessionHostKey } from '../../../../utils/remoteHosts';
 import { isAgentActivityFrame, setAgentActivity, useAgentActivity } from '../../../../stores/agentActivityStore';
 import type { AgentActivity } from '../../../../stores/agentActivityStore';
 
@@ -53,6 +54,38 @@ export default function AgentActivityPanel({ sessionId, provider }: AgentActivit
     if (isAgentActivityFrame(frame)) setAgentActivity(frame as AgentActivity);
   }), [subscribe]);
 
+  // An agent on another signed-in account: this chat's subscription runs on the
+  // primary host, which may not see that agent at all, so its frames never come.
+  // Read the snapshot from the owning host instead, every few seconds.
+  const ownerHostKey = useSessionHostKey(sessionId);
+  useEffect(() => {
+    const host = hostForSession(sessionId);
+    if (!sessionId || !host) return undefined;
+    let cancelled = false;
+    const read = async () => {
+      try {
+        const response = await authenticatedFetch(
+          `/api/providers/${provider}/sessions/${encodeURIComponent(sessionId)}/activity`,
+          {},
+          host,
+        );
+        const body = await response.json().catch(() => null);
+        const snapshot = body?.data;
+        if (!cancelled && response.ok && isAgentActivityFrame({ ...snapshot, kind: 'activity' })) {
+          setAgentActivity(snapshot as AgentActivity);
+        }
+      } catch {
+        // The host is unreachable right now; the next read tries again.
+      }
+    };
+    void read();
+    const timer = window.setInterval(() => void read(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [ownerHostKey, provider, sessionId]);
+
   useEffect(() => {
     const timer = window.setInterval(() => setTick((n) => n + 1), 60_000);
     return () => window.clearInterval(timer);
@@ -72,6 +105,7 @@ export default function AgentActivityPanel({ sessionId, provider }: AgentActivit
       const response = await authenticatedFetch(
         `/api/providers/${provider}/sessions/${encodeURIComponent(sessionId)}/activity/background/${encodeURIComponent(taskId)}/stop`,
         { method: 'POST' },
+        hostForSession(sessionId),
       );
       const body = await response.json().catch(() => ({}));
       // The task leaves the list through the next activity frame, not here.
@@ -236,6 +270,11 @@ export default function AgentActivityPanel({ sessionId, provider }: AgentActivit
                       </li>
                     ))}
                   </ul>
+                  {!activity.can.cancelScheduled && (
+                    <p className="mt-1 text-[11px] text-muted-foreground/70" data-testid="agent-activity-scheduled-note">
+                      {t('activity.scheduledNote', { defaultValue: 'Only the agent can cancel these. Ask it in the chat.' })}
+                    </p>
+                  )}
                 </section>
               )}
             </div>

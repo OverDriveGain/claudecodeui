@@ -42,6 +42,8 @@ export type AgentActivity = {
   scheduled: AgentActivityScheduledItem[];
   todos: { items: AgentActivityTodoItem[]; updatedAt: string | null } | null;
   effort: string | null;
+  /** Fast mode on/off; null when the agent's model has none. */
+  fast?: boolean | null;
   can: { stopBackground: boolean; cancelScheduled: boolean; rewind: boolean; effort: boolean; fast: boolean };
 };
 

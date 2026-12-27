@@ -135,16 +135,43 @@ export function disconnectRemoteHost(key: string): void {
 
 /** Re-register which projects/sessions a host owns (called after each fetch/push). */
 export function registerHostOwnership(hostUrl: string, projectIds: string[], sessionIds: string[]): void {
+  let sessionsChanged = false;
   for (const [k, v] of projectHostMap) if (v === hostUrl && !projectIds.includes(k)) projectHostMap.delete(k);
-  for (const [k, v] of sessionHostMap) if (v === hostUrl && !sessionIds.includes(k)) sessionHostMap.delete(k);
+  for (const [k, v] of sessionHostMap) {
+    if (v === hostUrl && !sessionIds.includes(k)) {
+      sessionHostMap.delete(k);
+      sessionsChanged = true;
+    }
+  }
   for (const id of projectIds) projectHostMap.set(id, hostUrl);
-  for (const id of sessionIds) sessionHostMap.set(id, hostUrl);
+  for (const id of sessionIds) {
+    if (sessionHostMap.get(id) !== hostUrl) sessionsChanged = true;
+    sessionHostMap.set(id, hostUrl);
+  }
+  if (sessionsChanged) ownershipListeners.forEach((listener) => listener());
+}
+
+const ownershipListeners = new Set<() => void>();
+const subscribeOwnership = (listener: () => void) => {
+  ownershipListeners.add(listener);
+  return () => { ownershipListeners.delete(listener); };
+};
+
+/**
+ * Key of the connected host that owns a session ('' = this host / not known
+ * yet). A link opened cold knows its owner only once that host's project list
+ * arrived; components that ask the owning host re-run when this changes.
+ */
+export function useSessionHostKey(sessionId: string | null | undefined): string {
+  return useSyncExternalStore(subscribeOwnership, () => (sessionId ? sessionHostMap.get(sessionId) ?? '' : ''));
 }
 
 /** Drop ownership entries for ids that turned out to be primary-owned (dedupe). */
 export function unregisterIds(projectIds: string[], sessionIds: string[]): void {
   for (const id of projectIds) projectHostMap.delete(id);
-  for (const id of sessionIds) sessionHostMap.delete(id);
+  let sessionsChanged = false;
+  for (const id of sessionIds) sessionsChanged = sessionHostMap.delete(id) || sessionsChanged;
+  if (sessionsChanged) ownershipListeners.forEach((listener) => listener());
 }
 
 export function hostForProject(projectId: string | null | undefined): RemoteHost | null {

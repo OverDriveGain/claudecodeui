@@ -116,7 +116,8 @@ export function FileDeliveryContent({ files, caption, projectId }: FileDeliveryC
       setFailure(path, null);
       setBusy(path);
       try {
-        const res = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/delivered-file?path=${encodeURIComponent(path)}`);
+        // Through the host that owns the agent (another signed-in account), like the inline players.
+        const res = await authenticatedFetch(`/api/projects/${encodeURIComponent(projectId)}/delivered-file?path=${encodeURIComponent(path)}`, {}, hostForProject(projectId));
         if (!res.ok) {
           setFailure(path, await readDeliveredFileRefusal(res));
           return;

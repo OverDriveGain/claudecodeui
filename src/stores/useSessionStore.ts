@@ -809,6 +809,22 @@ export function useSessionStore() {
         ? msg
         : { ...msg, sessionId };
     let updated = upsertRealtime(slot, normalizedMessage);
+    // An error that begins "Message not delivered" is the server's proof that
+    // the prompt never reached the agent (the per-turn harnesses say it only
+    // this way): mark the bubble, exactly as a failed send-progress frame does.
+    const errorText = (msg as { kind?: string; content?: unknown }).kind === 'error'
+      ? String((msg as { content?: unknown }).content ?? '')
+      : '';
+    if (errorText.startsWith('Message not delivered')) {
+      for (let i = updated.length - 1; i >= 0; i--) {
+        const m = updated[i];
+        if (String(m.id).startsWith('local_') && m.kind === 'text' && m.role === 'user') {
+          updated = [...updated];
+          updated[i] = { ...m, id: String(m.id).replace(/^local_/, 'unsent_'), sendFailed: true };
+          break;
+        }
+      }
+    }
     if (updated.length > MAX_REALTIME_MESSAGES) {
       updated = updated.slice(-MAX_REALTIME_MESSAGES);
     }

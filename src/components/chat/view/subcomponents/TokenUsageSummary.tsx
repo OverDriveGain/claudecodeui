@@ -1,28 +1,12 @@
 import { ActivityIcon } from 'lucide-react';
 
+import { formatTokenCount, useAgentStatusFiguresAnyHost } from '../../../../stores/agentStatusStore';
+
 type TokenUsageSummaryProps = {
   usage: Record<string, unknown> | null;
   onClick?: () => void;
-};
-
-const formatTokenCount = (value: number) => {
-  if (!Number.isFinite(value) || value <= 0) {
-    return '0';
-  }
-
-  if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(value >= 10_000_000 ? 0 : 1)}M`;
-  }
-
-  if (value >= 10_000) {
-    return `${Math.round(value / 1_000)}K`;
-  }
-
-  if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(1)}K`;
-  }
-
-  return value.toLocaleString();
+  /** A live agent's session id: its context size then comes from the agent list poll. */
+  agentSessionId?: string | null;
 };
 
 const readUsageNumber = (value: unknown) => {
@@ -30,14 +14,19 @@ const readUsageNumber = (value: unknown) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-export default function TokenUsageSummary({ usage, onClick }: TokenUsageSummaryProps) {
+export default function TokenUsageSummary({ usage, onClick, agentSessionId }: TokenUsageSummaryProps) {
+  const agentFigures = useAgentStatusFiguresAnyHost(agentSessionId);
   const breakdown =
     usage?.breakdown && typeof usage.breakdown === 'object'
       ? usage.breakdown as Record<string, unknown>
       : null;
   const inputTokens = readUsageNumber(usage?.inputTokens ?? breakdown?.input);
   const outputTokens = readUsageNumber(usage?.outputTokens ?? breakdown?.output);
-  const usedTokens = readUsageNumber(usage?.used) || inputTokens + outputTokens;
+  // For a live agent the server's own figure wins: it is the agent's context
+  // right now, the same number the agents list shows.
+  const usedTokens = typeof agentFigures?.usedTokens === 'number'
+    ? agentFigures.usedTokens
+    : readUsageNumber(usage?.used) || inputTokens + outputTokens;
 
   return (
     <button

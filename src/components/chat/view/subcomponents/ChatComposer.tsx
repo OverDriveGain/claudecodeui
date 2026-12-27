@@ -452,7 +452,7 @@ export default function ChatComposer({
               <PaperclipIcon />
             </PromptInputButton>
 
-            <TokenUsageSummary usage={tokenBudget} onClick={onShowTokenUsage} />
+            <TokenUsageSummary usage={tokenBudget} onClick={onShowTokenUsage} agentSessionId={isLiveAgentSessionId(activitySessionId) ? activitySessionId : null} />
           </PromptInputTools>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -471,6 +471,8 @@ export default function ChatComposer({
               modelOptions={availableModelOptions}
               onSelectModel={onSelectModel}
               modelsLoading={modelsLoading}
+              agentSessionId={isLiveAgentSessionId(activitySessionId) ? activitySessionId : null}
+              agentProvider={activityProvider}
             />
 
             <ComposerPermissionMenu

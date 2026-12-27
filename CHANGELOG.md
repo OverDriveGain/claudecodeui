@@ -2,6 +2,24 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.55] — MyMu (2026-12-28)
+
+Web UI brought level with the phone apps.
+
+### Added
+- **Agents list.** Each agent shows its context-token count (from the agent list poll, no per-agent request) in a fixed slot, and a small line under its name: "Limit reached · resets …", "N in background", "Wakes …".
+- **Artifact cards.** A claude.ai artifact, shared page or doc link in an agent's answer shows as a card under the text and opens the page. The title is the link's own text when it has one.
+- **Photos are fitted before sending.** A picture attached in the chat is scaled to at most 2000 px on its long edge and re-encoded as JPEG of at most 3.5 MB when it is larger than that, in the browser, silently. GIF, SVG, images that already fit and all other files go unchanged.
+- **Fast-mode switch** in the model menu, shown only where the agent says it can be switched. The effort list's first entry now reads "Model default".
+- The scheduled list says that only the agent can cancel its schedules.
+- The audio / video / image / PDF preview has a download button.
+
+### Fixed
+- **Agents on a second signed-in account.** The model list, the active model, model and effort picks, the fast-mode switch, Stop for a background task and the file card's download button asked the primary account's server, which may not know that agent: the picker showed "Default" and picks failed. They now go to the account that owns the agent. Its activity strip, which never appeared, is read from that account every five seconds.
+- **Send progress line.** A long "Still sending: …" line wrapped onto three lines and was clipped; it is now one line cut with an ellipsis, and the elapsed time and Stop keep their width.
+- **"Not delivered"** is now also marked when the server's only word is an error beginning "Message not delivered" (OpenCode, Codex, Kimi and Vibe agents say it that way).
+- The composer's token count for a live agent showed 0 until a turn ran; it now shows the agent's context size from the agent list poll.
+
 ## [1.37.54] — MyMu (2026-12-27)
 
 ### Added
