@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
+import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import { parseFindings, parseFixReport, slugify, titleFromTask } from '@/modules/flows/services/flow-text.service.js';
 import type { FlowDrivers, FlowParticipant, FlowRecord, FlowTurnHooks, FlowTurnOutcome } from '@/shared/types.js';
@@ -274,4 +275,30 @@ test('reply readers accept the variants models produce', () => {
   assert.equal(titleFromTask('Write the requirements for QR pairing: what the install command does.'), 'Requirements for QR pairing');
   assert.equal(titleFromTask('Write short requirements (max 25 lines) for a "forgot password" feature'), 'Short requirements');
   assert.equal(titleFromTask('Describe how the nightly export job for the billing data of the'), 'Describe how the nightly export job');
+});
+
+test('project names are readable and unique: a hidden home-base folder takes its parent\'s name', async () => {
+  const cwds: Record<string, string> = {
+    cse_a: '/p/claudecodeui/.agent',
+    cse_b: '/p/environment/.agent',
+    cxs_c: '/p/environment/.environment-codex-agent',
+    cse_d: '/p/site',
+    cse_e: '/q/site',
+    cse_f: '/q/site',
+  };
+  const names: Record<string, string> = { cse_a: 'claude-code-cli-ui', cse_b: 'environment', cxs_c: 'environment-codex', cse_d: 'site', cse_e: 'site', cse_f: 'site-two' };
+  const service = createFlowProjectsService(createFlowStore(path.join(root, 'store')), {
+    listAgents: async () => Object.keys(cwds).map((id) => ({ id, title: names[id] })),
+    agentCwd: async (id) => cwds[id],
+    isHostedHere: () => true,
+  });
+  const projects = await service.list(1);
+  assert.deepEqual(projects.map((project) => [project.name, project.path]).sort((x, y) => x[1].localeCompare(y[1])), [
+    ['claudecodeui', '/p/claudecodeui/.agent'],
+    ['environment', '/p/environment/.agent'],
+    ['environment · environment-codex', '/p/environment/.environment-codex-agent'],
+    ['site', '/p/site'],
+    ['site (2)', '/q/site'],
+  ]);
+  assert.equal(new Set(projects.map((project) => project.id)).size, 5);
 });

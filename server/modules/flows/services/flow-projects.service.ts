@@ -58,6 +58,47 @@ function knowledgeFacts(projectPath: string): FlowProject['knowledge'] {
   }
 }
 
+/**
+ * A readable name for a folder nobody named: many agents work in a hidden
+ * home-base folder inside the real project (`…/claudecodeui/.agent`), so a
+ * dotted last segment gives way to the first folder above it that is not hidden.
+ */
+function defaultProjectName(projectPath: string): string {
+  let current = projectPath;
+  while (path.basename(current).startsWith('.') && path.dirname(current) !== current) {
+    current = path.dirname(current);
+  }
+  return path.basename(current) || projectPath;
+}
+
+/**
+ * No two projects of one list share a name. Among projects with the same name,
+ * the one whose agent carries that name keeps it; the others add their agent
+ * ("environment · environment-codex"), and a number settles whatever is left.
+ * A name the person gave is never changed.
+ */
+function makeNamesUnique(projects: FlowProject[], namedByPerson: Set<string>): void {
+  const groups = new Map<string, FlowProject[]>();
+  for (const project of projects) {
+    const key = project.name.toLowerCase();
+    groups.set(key, [...(groups.get(key) ?? []), project]);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const project of group) {
+      if (namedByPerson.has(project.path)) continue;
+      const agent = project.agents[0]?.name;
+      if (agent && agent.toLowerCase() !== project.name.toLowerCase()) project.name = `${project.name} · ${agent}`;
+    }
+  }
+  const taken = new Set<string>();
+  for (const project of [...projects].sort((a, b) => a.path.localeCompare(b.path))) {
+    const base = project.name;
+    for (let n = 2; taken.has(project.name.toLowerCase()); n += 1) project.name = `${base} (${n})`;
+    taken.add(project.name.toLowerCase());
+  }
+}
+
 /** Used by the flows barrel (real roster) and the flow tests (a stand-in roster). */
 export function createFlowProjectsService(
   store: ReturnType<typeof createFlowStore>,
@@ -98,7 +139,7 @@ export function createFlowProjectsService(
       if (!project) {
         project = {
           id: projectId(projectPath),
-          name: name || path.basename(projectPath) || projectPath,
+          name: name || defaultProjectName(projectPath),
           path: projectPath,
           added,
           knowledge: knowledgeFacts(projectPath),
@@ -118,6 +159,10 @@ export function createFlowProjectsService(
       if (String(added.userId ?? '') !== String(userId ?? '')) continue;
       ensure(added.path, added.name, true);
     }
+    const named = new Set(store.loadAddedProjects()
+      .filter((added) => added.name && String(added.userId ?? '') === String(userId ?? ''))
+      .map((added) => added.path));
+    makeNamesUnique([...byPath.values()], named);
     return [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
