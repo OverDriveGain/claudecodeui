@@ -42,6 +42,7 @@ const PROVIDER_LABELS: Record<LLMProvider, string> = {
   opencode: 'OpenCode',
   kimi: 'Kimi',
   vibe: 'Vibe',
+  antigravity: 'Antigravity',
 };
 
 type CopyState = 'loading' | 'idle' | 'copying' | 'copied' | 'error';

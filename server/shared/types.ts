@@ -82,12 +82,12 @@ export type LLMProvider = 'claude' | 'codex' | 'cursor' | 'opencode';
 /**
  * Harnesses this server reaches ONLY as live fleet agents, through each agent's
  * own server (Kimi Code: `kimi web`, session ids `kms_…`; Mistral Vibe: ids
- * `vbs_…`). They have no local-session provider module, so they are not an
+ * `vbs_…`; Google Antigravity: `agy acp`, ids `ags_…`). They have no local-session provider module, so they are not an
  * `LLMProvider`: the provider routes answer their models, auth status,
  * capabilities and active-model through the live-harness service instead, and
  * every other provider route still rejects them with UNSUPPORTED_PROVIDER.
  */
-export type LiveHarnessProvider = 'kimi' | 'vibe';
+export type LiveHarnessProvider = 'kimi' | 'vibe' | 'antigravity';
 
 /**
  * One selectable model row in a provider model catalog.

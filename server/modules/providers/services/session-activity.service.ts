@@ -18,7 +18,7 @@ import { AppError } from '@/shared/utils.js';
  *   - relay   (cse_ / session_): a live Claude agent. Everything comes from its
  *     event log; effort, fast mode and task stops are control requests the
  *     running agent answers.
- *   - turn    (ocs_ / cxs_ / kms_ / vbs_): harnesses that take effort per turn.
+ *   - turn    (ocs_ / cxs_ / kms_ / vbs_ / ags_): harnesses that take effort per turn.
  *     The pick is held here and sent with every later turn.
  *   - local   (anything else): a conversation this server runs itself. It has
  *     no live process between turns; its effort lives on the session row.
@@ -51,7 +51,7 @@ type SessionKind = 'relay' | 'turn' | 'local';
 const kindOf = (sessionId: string): SessionKind =>
   sessionId.startsWith('cse_') || sessionId.startsWith('session_')
     ? 'relay'
-    : /^(?:ocs|cxs|kms|vbs)_/.test(sessionId) ? 'turn' : 'local';
+    : /^(?:ocs|cxs|kms|vbs|ags)_/.test(sessionId) ? 'turn' : 'local';
 
 /** Effort / fast fields added to the active-model answers of live sessions. */
 type SessionEffortFields = {

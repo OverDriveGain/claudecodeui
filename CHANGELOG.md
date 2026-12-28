@@ -2,6 +2,16 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.56] — MyMu (2026-12-28)
+
+### Added
+- **Google Antigravity agents.** The Antigravity CLI (`agy`) is a sixth kind of live agent, next to Claude, OpenCode, Codex, Kimi and Vibe. Session ids are `ags_<agent>_<conversation>`, the provider name is `antigravity`. An agent is started with `scripts/ag-agent-launch.sh <name> <cwd> [mode]`: it runs `scripts/antigravity-agent-broker.mjs`, which holds the CLI's Agent Client Protocol server (`agy acp`) and registers the agent in `~/.cloudcli/antigravity-agents`. The agent's Linux user signs in once with `agy login`; until then the agent is listed with that reason.
+  - Send a prompt, see the reply stream, see tool calls with their result, stop a turn, read the history, answer approvals (Allow, Allow & remember, Deny).
+  - The end of a turn is reported by the broker, so a turn that finishes while the server restarts is still closed and its reply is kept.
+  - Model and thinking level are read from the agent and switched per conversation; the agent's context-token count shows in the agents list and the composer; the agent's plan shows as the task list.
+  - The permission mode (default, accept-edits, auto, plan) is a launch setting of the agent, as for Kimi and Vibe.
+- A finished tool call of an Antigravity agent carries its result in the frame, so the web chat shows it as done instead of "Running".
+
 ## [1.37.55] — MyMu (2026-12-28)
 
 Web UI brought level with the phone apps.

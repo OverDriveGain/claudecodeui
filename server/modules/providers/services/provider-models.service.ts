@@ -19,6 +19,7 @@ import { getOcActiveModel, listOcModels, parseOcId, setOcSessionModel } from '@/
 import { getCxActiveModel, listCxModels, parseCxId, setCxSessionModel } from '@/remote-control/cx-client.js';
 import { getKmActiveModel, setKmSessionModel } from '@/remote-control/km-client.js';
 import { getVbActiveModel, setVbSessionModel } from '@/remote-control/vb-client.js';
+import { getAgActiveModel, listAgModels, parseAgId, setAgSessionModel } from '@/remote-control/ag-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
 /** Session-row access the service needs, narrowed so tests can stub it. */
@@ -123,6 +124,15 @@ const LIVE_ENGINES: Record<string, ProviderModelsLiveAgents> = {
   kms_: { getActiveModel: getKmActiveModel, holdModel: setKmSessionModel },
   // Vibe writes the pick to the session (`config/model/write`, session only).
   vbs_: { getActiveModel: getVbActiveModel, holdModel: setVbSessionModel },
+  // Antigravity writes the pick to the session (`session/set_config_option`).
+  ags_: {
+    getActiveModel: getAgActiveModel,
+    holdModel: setAgSessionModel,
+    listModels: async (sessionId) => {
+      const agent = parseAgId(sessionId)?.agent;
+      return agent ? listAgModels(agent) : null;
+    },
+  },
 };
 
 const liveEngineFor = (sessionId: string): ProviderModelsLiveAgents | null =>

@@ -962,6 +962,10 @@ router.get(
             sessions.push({ sessionId: agent.id, provider: 'vibe' });
             continue;
           }
+          if (agent.id.startsWith('ags_')) {
+            sessions.push({ sessionId: agent.id, provider: 'antigravity' });
+            continue;
+          }
           // True turn start from the warm event cache (no relay round-trip) so
           // the activity indicator shows real elapsed time for agents.
           let startedAt: number | undefined;

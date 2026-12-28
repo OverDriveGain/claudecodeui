@@ -28,6 +28,7 @@ const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
   // Live-only harnesses: the agent's own model stands until the user picks one.
   kimi: 'default',
   vibe: 'default',
+  antigravity: 'default',
 };
 
 /** Providers this host runs itself; live-only harnesses (kimi/vibe) are never a local default. */
@@ -61,6 +62,7 @@ const FALLBACK_PERMISSION_MODES: Record<LLMProvider, PermissionMode[]> = {
   // Live-only harnesses own their permission posture (launch config).
   kimi: ['default'],
   vibe: ['default'],
+  antigravity: ['default'],
 };
 
 type ProviderCapabilities = {
@@ -391,6 +393,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     opencode: opencodeModel,
     kimi: FALLBACK_DEFAULT_MODEL.kimi,
     vibe: FALLBACK_DEFAULT_MODEL.vibe,
+    antigravity: FALLBACK_DEFAULT_MODEL.antigravity,
   }), [claudeModel, cursorModel, codexModel, opencodeModel]);
 
   useEffect(() => {

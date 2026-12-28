@@ -19,6 +19,14 @@ import {
   setVbSessionModel,
   hasVbCredential,
 } from '@/remote-control/vb-client.js';
+import {
+  getAgActiveModel,
+  isAgConfigured,
+  listAgModels,
+  parseAgId,
+  setAgSessionModel,
+  hasAgCredential,
+} from '@/remote-control/ag-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 
 /**
@@ -27,7 +35,7 @@ import { isAgentCaptureAllowed } from '@/services/rc.service.js';
  * registered agent and the active model from the agent's session itself.
  */
 type LiveHarnessEngine = {
-  /** Session-id prefix the engine routes (`kms_`, `vbs_`). */
+  /** Session-id prefix the engine routes (`kms_`, `vbs_`, `ags_`). */
   prefix: string;
   /** Agent name inside one of the engine's session ids, or null if malformed. */
   agentOf(sessionId: string): string | null;
@@ -47,6 +55,10 @@ type LiveHarnessEngine = {
   appliesNow: boolean;
   /** Whether a registered agent holds a provider credential; absent = "lists models". */
   hasCredential?: (agent: string | null) => Promise<boolean>;
+  /** What to tell the user when hasCredential says no. */
+  noCredentialMessage?: string;
+  /** Whether the agent reports its context-token use (the roster's token figure). */
+  reportsTokenUsage?: boolean;
 };
 
 type LiveHarnessServiceDependencies = {
@@ -86,7 +98,7 @@ type LiveHarnessSessionModel = {
   applied?: boolean;
 };
 
-const LIVE_HARNESSES: readonly LiveHarnessProvider[] = ['kimi', 'vibe'];
+const LIVE_HARNESSES: readonly LiveHarnessProvider[] = ['kimi', 'vibe', 'antigravity'];
 
 const defaultEngines: Partial<Record<LiveHarnessProvider, LiveHarnessEngine>> = {
   kimi: {
@@ -110,13 +122,27 @@ const defaultEngines: Partial<Record<LiveHarnessProvider, LiveHarnessEngine>> = 
     appliesNow: true,
     hasCredential: hasVbCredential,
   },
+  antigravity: {
+    prefix: 'ags_',
+    agentOf: (sessionId) => parseAgId(sessionId)?.agent ?? null,
+    isConfigured: isAgConfigured,
+    listModels: listAgModels,
+    getActiveModel: getAgActiveModel,
+    setModel: setAgSessionModel,
+    // `session/set_config_option` on a session the agent process holds; any
+    // other session gets the pick right before its next turn.
+    appliesNow: true,
+    hasCredential: hasAgCredential,
+    noCredentialMessage: 'The agent is not signed in to Antigravity (run `agy login` as its Linux user).',
+    reportsTokenUsage: true,
+  },
 };
 
 /**
  * Live agents own their permission posture (launch config), so the composer
  * offers no mode picker; approvals and questions still reach the app.
  */
-const capabilitiesFor = (harness: LiveHarnessProvider): LiveHarnessCapabilities => ({
+const capabilitiesFor = (harness: LiveHarnessProvider, engine?: LiveHarnessEngine): LiveHarnessCapabilities => ({
   provider: harness,
   permissionModes: ['default'],
   defaultPermissionMode: 'default',
@@ -124,7 +150,7 @@ const capabilitiesFor = (harness: LiveHarnessProvider): LiveHarnessCapabilities 
   supportsFiles: true,
   supportsAbort: true,
   supportsPermissionRequests: true,
-  supportsTokenUsage: false,
+  supportsTokenUsage: Boolean(engine?.reportsTokenUsage),
   supportsEffort: true,
 });
 
@@ -175,12 +201,11 @@ export function createLiveHarnessService(dependencies: LiveHarnessServiceDepende
 
     /** Capability rows for every live-only harness this server supports. */
     listCapabilities(): LiveHarnessCapabilities[] {
-      return LIVE_HARNESSES.filter((h) => engines[h]).map(capabilitiesFor);
+      return LIVE_HARNESSES.filter((h) => engines[h]).map((h) => capabilitiesFor(h, engines[h]));
     },
 
     getCapabilities(harness: LiveHarnessProvider): LiveHarnessCapabilities {
-      engineFor(harness);
-      return capabilitiesFor(harness);
+      return capabilitiesFor(harness, engineFor(harness));
     },
 
     /**
@@ -198,7 +223,7 @@ export function createLiveHarnessService(dependencies: LiveHarnessServiceDepende
           const authenticated = await engine.hasCredential(null);
           return {
             installed: true, provider: harness, authenticated, email: null, method: 'agent-server',
-            ...(authenticated ? {} : { error: 'The agent has no provider credential (API key) configured.' }),
+            ...(authenticated ? {} : { error: engine.noCredentialMessage ?? 'The agent has no provider credential (API key) configured.' }),
           };
         }
         const models = await engine.listModels(null);

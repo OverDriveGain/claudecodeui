@@ -19,6 +19,7 @@ import { getOcSessionRows } from '@/remote-control/oc-client.js';
 import { getCxSessionRows, normalizeCxItems } from '@/remote-control/cx-client.js';
 import { getKmSessionRows, normalizeKmItems } from '@/remote-control/km-client.js';
 import { getVbSessionRows, normalizeVbEntries } from '@/remote-control/vb-client.js';
+import { getAgSessionRows, normalizeAgRows } from '@/remote-control/ag-client.js';
 import { isAgentCaptureAllowed } from '@/services/rc.service.js';
 import { usageContextTokens } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { recordRelayActivity } from '@/modules/agent-activity/index.js';
@@ -366,10 +367,10 @@ export const sessionsService = {
       return { messages: normalized.slice(start, end), total, hasMore: start > 0, offset, limit };
     }
 
-    // Live Codex (cxs_…) / Kimi (kms_…) / Vibe (vbs_…) agent session: item rows from the
+    // Live Codex (cxs_…) / Kimi (kms_…) / Vibe (vbs_…) / Antigravity (ags_…) agent session: item rows from the
     // agent's own server when reachable, else the MyMu-side item cache —
     // translated through the same item mapper the live stream uses.
-    if (sessionId.startsWith('cxs_') || sessionId.startsWith('kms_') || sessionId.startsWith('vbs_')) {
+    if (sessionId.startsWith('cxs_') || sessionId.startsWith('kms_') || sessionId.startsWith('vbs_') || sessionId.startsWith('ags_')) {
       if (!(await isAgentCaptureAllowed(sessionId))) {
         return { messages: [], total: 0, hasMore: false, offset: 0, limit: null };
       }
@@ -379,6 +380,8 @@ export const sessionsService = {
         ? normalizeKmItems(await getKmSessionRows(sessionId), sessionId)
         : sessionId.startsWith('vbs_')
           ? normalizeVbEntries(await getVbSessionRows(sessionId), sessionId)
+          : sessionId.startsWith('ags_')
+            ? normalizeAgRows(await getAgSessionRows(sessionId), sessionId)
           : normalizeCxItems(await getCxSessionRows(sessionId), sessionId)) as NormalizedMessage[];
       const totalNormalized = normalized.length;
       let total = 0;

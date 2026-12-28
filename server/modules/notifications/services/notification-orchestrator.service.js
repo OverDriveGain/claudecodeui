@@ -21,6 +21,7 @@ const PROVIDER_LABELS = {
   opencode: 'OpenCode',
   kimi: 'Kimi',
   vibe: 'Vibe',
+  antigravity: 'Antigravity',
   system: 'System'
 };
 

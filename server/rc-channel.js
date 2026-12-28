@@ -82,9 +82,9 @@ export async function resolveAgentTitle(sessionId) {
   }
 }
 
-/** The agent name inside a live engine id (`ocs_/cxs_/kms_/vbs_<agent>_<id>`), else null. */
+/** The agent name inside a live engine id (`ocs_/cxs_/kms_/vbs_/ags_<agent>_<id>`), else null. */
 const liveAgentNameOf = (sessionId) => {
-  const m = /^(?:ocs|cxs|kms|vbs)_(.+)_[^_]+$/.exec(sessionId || '');
+  const m = /^(?:ocs|cxs|kms|vbs|ags)_(.+)_[^_]+$/.exec(sessionId || '');
   return m ? m[1] : null;
 };
 

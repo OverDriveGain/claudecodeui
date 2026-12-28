@@ -9,11 +9,12 @@ const LIVE_AGENT_PREFIXES: ReadonlyArray<readonly [string, LLMProvider]> = [
   ['cxs_', 'codex'],
   ['kms_', 'kimi'],
   ['vbs_', 'vibe'],
+  ['ags_', 'antigravity'],
   ['cse_', 'claude'],
   ['session_', 'claude'],
 ];
 
-const LIVE_HARNESS_PROVIDERS: readonly LiveHarnessProvider[] = ['kimi', 'vibe'];
+const LIVE_HARNESS_PROVIDERS: readonly LiveHarnessProvider[] = ['kimi', 'vibe', 'antigravity'];
 
 const PROVIDER_DISPLAY_NAMES: Record<LLMProvider, string> = {
   claude: 'Claude',
@@ -22,6 +23,7 @@ const PROVIDER_DISPLAY_NAMES: Record<LLMProvider, string> = {
   opencode: 'OpenCode',
   kimi: 'Kimi',
   vibe: 'Vibe',
+  antigravity: 'Antigravity',
 };
 
 /** The harness behind a live agent session id, or null when the id is not a live agent's. */
@@ -81,6 +83,7 @@ const PLACEHOLDER_SUFFIXES: ReadonlyArray<readonly [string, string]> = [
   ['cxs_', '_none'],
   ['kms_', '_none'],
   ['vbs_', '_none'],
+  ['ags_', '_none'],
 ];
 
 /**

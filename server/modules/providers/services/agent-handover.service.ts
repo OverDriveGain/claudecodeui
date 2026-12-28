@@ -31,7 +31,7 @@ import type { NormalizedMessage } from '@/shared/types.js';
 
 import { sessionsService } from './sessions.service.js';
 
-const LIVE_HARNESS_PREFIXES = ['ocs_', 'cxs_', 'kms_', 'vbs_'];
+const LIVE_HARNESS_PREFIXES = ['ocs_', 'cxs_', 'kms_', 'vbs_', 'ags_'];
 // A miss re-reads the session at most this often (a 403 loop must not hammer the agent).
 const MIN_REFRESH_MS = 2000;
 const MAX_CACHED_SESSIONS = 500;
@@ -172,7 +172,7 @@ function namedPathsFromClaudeEvents(events: unknown[], cwd: string | null): Name
   return { tool, text };
 }
 
-/** Assistant-text mentions in a live harness (ocs_/cxs_/kms_/vbs_) history. */
+/** Assistant-text mentions in a live harness (ocs_/cxs_/kms_/vbs_/ags_) history. */
 function namedPathsFromMessages(messages: NormalizedMessage[], cwd: string | null): NamedPaths {
   const text = new Set<string>();
   for (const m of messages || []) {

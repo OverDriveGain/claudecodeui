@@ -11,6 +11,8 @@ test('harness comes from the session-id prefix', () => {
 
 test('placeholder ids are recognised per harness', () => {
   assert.equal(liveAgentPlaceholderStem('kms_my-agent_none'), 'kms_my-agent_');
+  assert.equal(liveAgentPlaceholderStem('ags_my_agent_none'), 'ags_my_agent_');
+  assert.equal(liveAgentProviderOf('ags_my_agent_conv-1'), 'antigravity');
   assert.equal(liveAgentPlaceholderStem('ocs_env-ds_ses_none'), 'ocs_env-ds_ses_');
   assert.equal(liveAgentPlaceholderStem('kms_my-agent_20e377d1'), null);
   assert.equal(liveAgentPlaceholderStem('cse_none'), null, 'relay agents have no placeholder');

@@ -27,13 +27,18 @@ export default function LLMProviderLogo({
 
   // Live-only harnesses (no bundled vendor mark): a lettered badge rather than
   // a misleading Claude logo.
-  if (provider === 'kimi' || provider === 'vibe') {
+  if (provider === 'kimi' || provider === 'vibe' || provider === 'antigravity') {
+    const badge = {
+      kimi: { letter: 'K', label: 'Kimi Code' },
+      vibe: { letter: 'V', label: 'Mistral Vibe' },
+      antigravity: { letter: 'A', label: 'Google Antigravity' },
+    }[provider];
     return (
       <span
         className={`${className} inline-flex items-center justify-center rounded-full bg-muted text-[0.6rem] font-semibold text-foreground`}
-        aria-label={provider === 'kimi' ? 'Kimi Code' : 'Mistral Vibe'}
+        aria-label={badge.label}
       >
-        {provider === 'kimi' ? 'K' : 'V'}
+        {badge.letter}
       </span>
     );
   }

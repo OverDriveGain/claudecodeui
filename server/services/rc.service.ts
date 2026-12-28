@@ -51,6 +51,15 @@ import {
   getVbSessionCwd,
   getVbAccountErrors,
 } from '@/remote-control/vb-client.js';
+// Live Google Antigravity agents (broker-owned `agy acp`) — sixth harness.
+import {
+  listAgAgents,
+  isAgSessionId,
+  parseAgId,
+  getAgSessionCwd,
+  getAgAccountErrors,
+  getAgTokenUsage,
+} from '@/remote-control/ag-client.js';
 import { currentAgentAllow, currentAgentDeny } from '@/services/user-context.js';
 import { resolveLocalSession, resolveLocalSessionCwd } from '@/services/local-sessions.js';
 import { getAgentIdentity } from '@/modules/agent-identity/index.js';
@@ -336,6 +345,9 @@ async function refreshRoster(now: number): Promise<void> {
   try {
     ocValue = ocValue.concat(mapLocal(await listVbAgents()));
   } catch { /* registry unreadable → skip harness */ }
+  try {
+    ocValue = ocValue.concat(mapLocal(await listAgAgents()));
+  } catch { /* registry unreadable → skip harness */ }
   if (!remoteControlEnabled()) {
     agentCache = { at: now, value: ocValue, sessions: ocValue };
     refreshTokenFigures(ocValue);
@@ -458,8 +470,9 @@ let tokenLoadersRegistered = false;
 /**
  * Hand the roster to the background token-figure refresher (never awaited). The
  * loaders read what the server caches anyway: the relay transcript for claude
- * sessions, the agent's own message rows for OpenCode. Codex, Kimi and Vibe
- * expose no context figure in their history, so they stay null.
+ * sessions, the agent's own message rows for OpenCode, the agent's own usage
+ * report for Antigravity. Codex, Kimi and Vibe expose no context figure in
+ * their history, so they stay null.
  */
 function refreshTokenFigures(rows: RemoteAgent[]): void {
   try {
@@ -475,6 +488,8 @@ function refreshTokenFigures(rows: RemoteAgent[]): void {
       });
       registerAgentTokenLoader(['ocs_'], async (sessionId) =>
         deriveOpenCodeContextUsage(await getOcSessionRows(sessionId)));
+      // Antigravity reports context use itself (`usage_update`); the engine keeps the last one.
+      registerAgentTokenLoader(['ags_'], async (sessionId) => getAgTokenUsage(sessionId));
     }
     scheduleAgentTokenRefresh(rows);
     // An agent that went offline lost its background tasks and schedules.
@@ -530,6 +545,10 @@ async function isSessionInRoster(sessionId: string): Promise<boolean> {
   }
   if (isVbSessionId(sessionId)) {
     const parsed = parseVbId(sessionId);
+    return Boolean(parsed && agents.some((a) => a.title === parsed.agent));
+  }
+  if (isAgSessionId(sessionId)) {
+    const parsed = parseAgId(sessionId);
     return Boolean(parsed && agents.some((a) => a.title === parsed.agent));
   }
   // Not the current leaf — allow any OTHER session of a visible agent too (same
@@ -601,6 +620,13 @@ export async function getRemoteAgentCwd(sessionId: string): Promise<string | nul
       return null;
     }
   }
+  if (isAgSessionId(sessionId)) {
+    try {
+      return (await getAgSessionCwd(sessionId)) || null;
+    } catch {
+      return null;
+    }
+  }
   // Prefer claude's own per-host session registry (~/.claude/sessions/*.json): it
   // holds the real cwd for a bridge session, which the relay reports as empty. This
   // resolves any agent running on THIS host with no relay round-trip. Cross-host
@@ -628,7 +654,7 @@ export async function getRemoteAgentCwd(sessionId: string): Promise<string | nul
  */
 export function isAgentHostedHere(sessionId: string): boolean {
   if (!sessionId) return false;
-  if (isOcSessionId(sessionId) || isCxSessionId(sessionId) || isKmSessionId(sessionId) || isVbSessionId(sessionId)) {
+  if (isOcSessionId(sessionId) || isCxSessionId(sessionId) || isKmSessionId(sessionId) || isVbSessionId(sessionId) || isAgSessionId(sessionId)) {
     return true;
   }
   try {
@@ -667,5 +693,8 @@ export function listAccountErrors(): AccountError[] {
   try {
     errors = errors.concat((getVbAccountErrors() as AccountError[]) ?? []);
   } catch { /* vb registry probe errors unavailable */ }
+  try {
+    errors = errors.concat((getAgAccountErrors() as AccountError[]) ?? []);
+  } catch { /* ag registry probe errors unavailable */ }
   return errors;
 }

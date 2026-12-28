@@ -1,5 +1,5 @@
 /** Harnesses that only exist as live agents (MYMU F1): no local runtime, login or settings. */
-export type LiveHarnessProvider = 'kimi' | 'vibe';
+export type LiveHarnessProvider = 'kimi' | 'vibe' | 'antigravity';
 
 /** Providers this host can run itself (CLI login, settings, new local chats). */
 export type CliProvider = 'claude' | 'cursor' | 'codex' | 'opencode';

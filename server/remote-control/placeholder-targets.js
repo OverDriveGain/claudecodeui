@@ -1,6 +1,6 @@
 // @ts-check
 // MYMU: a harness agent with no session yet is listed under a placeholder id
-// (`kms_<agent>_none`, `cxs_<agent>_none`, `vbs_<agent>_none`). Its first turn
+// (`kms_<agent>_none`, `cxs_<agent>_none`, `vbs_<agent>_none`, `ags_<agent>_none`). Its first turn
 // creates the real session and tells the client (`session_created` with a
 // different `newSessionId`). A client that does not follow that frame (an older
 // app build) keeps using the placeholder for the life of its chat view, so
@@ -18,7 +18,7 @@ const MAX_TARGETS = 500;
 const targets = new Map();
 
 /**
- * Engines (km/cx/vb-client) call this when a placeholder's first turn created `realId`.
+ * Engines (km/cx/vb/ag-client) call this when a placeholder's first turn created `realId`.
  * @param {string} placeholderId
  * @param {string} realId
  */

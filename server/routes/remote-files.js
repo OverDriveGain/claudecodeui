@@ -668,7 +668,8 @@ const mymuFileContentHandler = async (req, res) => {
 app.get('/api/projects/:projectId/files/content', authenticateToken, mymuFileContentHandler);
 
 // Serve a file the agent handed over to its user, for EVERY harness (cse_/
-// session_ Claude, ocs_ OpenCode, cxs_ Codex, kms_ Kimi, vbs_ Vibe).
+// session_ Claude, ocs_ OpenCode, cxs_ Codex, kms_ Kimi, vbs_ Vibe,
+// ags_ Antigravity).
 //
 // A handed-over path may sit anywhere on disk (outside the project root), so the
 // gate is the agent's OWN act of naming it in this session: a SendUserFile

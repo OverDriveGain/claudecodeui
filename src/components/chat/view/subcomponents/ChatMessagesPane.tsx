@@ -185,7 +185,7 @@ function ChatMessagesPane({
         </div>
       ) : chatMessages.length === 0 ? (
         // MYMU: live agent sessions (relay cse_/session_, opencode ocs_, codex
-        // cxs_, kimi kms_, vibe vbs_) have no provider choice — the agent IS the harness. Showing the
+        // cxs_, kimi kms_, vibe vbs_, antigravity ags_) have no provider choice — the agent IS the harness. Showing the
         // picker on an empty agent conversation (e.g. right after /new) is
         // meaningless noise.
         typeof currentSessionId === 'string'
@@ -194,7 +194,8 @@ function ChatMessagesPane({
             || currentSessionId.startsWith('ocs_')
             || currentSessionId.startsWith('cxs_')
             || currentSessionId.startsWith('kms_')
-            || currentSessionId.startsWith('vbs_')) ? null : (
+            || currentSessionId.startsWith('vbs_')
+            || currentSessionId.startsWith('ags_')) ? null : (
         <ProviderSelectionEmptyState
           selectedSession={selectedSession}
           currentSessionId={currentSessionId}

@@ -202,7 +202,7 @@ export default function AgentsList({
                 onClick={() => onSessionSelect({
                   ...session,
                   // The id prefix IS the harness: ocs_ = OpenCode, cxs_ = Codex,
-                  // kms_ = Kimi, vbs_ = Vibe, everything else is a claude relay agent.
+                  // kms_ = Kimi, vbs_ = Vibe, ags_ = Antigravity, everything else is a claude relay agent.
                   provider: agentProviderOf(session.id),
                 } as SessionWithProvider, agent.projectId)}
               >

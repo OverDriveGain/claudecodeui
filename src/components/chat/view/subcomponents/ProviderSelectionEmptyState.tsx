@@ -385,6 +385,7 @@ export default function ProviderSelectionEmptyState({
                 // Live-only harnesses never start a chat from this screen.
                 kimi: "",
                 vibe: "",
+                antigravity: "",
               }[provider]
             }
           </p>

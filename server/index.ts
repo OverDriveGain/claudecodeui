@@ -107,6 +107,17 @@ import {
     abortVbSession,
     resolveVbPermission as resolveVbPerm,
 } from './vb-channel.js';
+// MYMU: live Google Antigravity agents — sixth engine on the same mux (a
+// broker-owned `agy acp` speaking the Agent Client Protocol over NDJSON TCP).
+// Session ids: `ags_…`.
+import {
+    queryAgChannel,
+    subscribeAgChannel,
+    isAgSession,
+    isAgSessionId,
+    abortAgSession,
+    resolveAgPermission as resolveAgPerm,
+} from './ag-channel.js';
 
 const __dirname = getModuleDirectory(import.meta.url);
 // The server source runs from /server, while the compiled output runs from /dist-server/server.
@@ -160,6 +171,7 @@ setRelayDependencies({
         if (isCxSessionId(target)) return queryCxChannel(command, options, writer);
         if (isKmSessionId(target)) return queryKmChannel(command, options, writer);
         if (isVbSessionId(target)) return queryVbChannel(command, options, writer);
+        if (isAgSessionId(target)) return queryAgChannel(command, options, writer);
         return queryRemoteChannel(command, options, writer);
     },
     subscribeRemoteChannel: (sessionId, writer) => {
@@ -167,18 +179,20 @@ setRelayDependencies({
         if (isCxSessionId(sessionId)) return subscribeCxChannel(sessionId, writer);
         if (isKmSessionId(sessionId)) return subscribeKmChannel(sessionId, writer);
         if (isVbSessionId(sessionId)) return subscribeVbChannel(sessionId, writer);
+        if (isAgSessionId(sessionId)) return subscribeAgChannel(sessionId, writer);
         return subscribeRemoteChannel(sessionId, writer);
     },
-    isRemoteSession: (sessionId) => isOcSession(sessionId) || isCxSession(sessionId) || isKmSession(sessionId) || isVbSession(sessionId) || isRemoteSession(sessionId),
+    isRemoteSession: (sessionId) => isOcSession(sessionId) || isCxSession(sessionId) || isKmSession(sessionId) || isVbSession(sessionId) || isAgSession(sessionId) || isRemoteSession(sessionId),
     abortRemoteSession: (sessionId) => {
         if (isOcSessionId(sessionId)) return abortOcSession(sessionId);
         if (isCxSessionId(sessionId)) return abortCxSession(sessionId);
         if (isKmSessionId(sessionId)) return abortKmSession(sessionId);
         if (isVbSessionId(sessionId)) return abortVbSession(sessionId);
+        if (isAgSessionId(sessionId)) return abortAgSession(sessionId);
         return abortRemoteSession(sessionId);
     },
     resolveRemotePermission: (requestId, decision) =>
-        resolveOcPermission(requestId, decision) || resolveCxPerm(requestId, decision) || resolveKmPerm(requestId, decision) || resolveVbPerm(requestId, decision) || resolveRemotePermission(requestId, decision),
+        resolveOcPermission(requestId, decision) || resolveCxPerm(requestId, decision) || resolveKmPerm(requestId, decision) || resolveVbPerm(requestId, decision) || resolveAgPerm(requestId, decision) || resolveRemotePermission(requestId, decision),
 });
 
 const wss = createWebSocketServer(server, {
