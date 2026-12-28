@@ -1,9 +1,10 @@
 import { useCallback, useEffect } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import Sidebar from '../sidebar/view/Sidebar';
 import MainContent from '../main-content/view/MainContent';
+import FlowsPage, { isFlowsPath } from '../flows/view/FlowsPage';
 import CommandPalette from '../command-palette/CommandPalette';
 import { QuickSettingsPanel } from '../quick-settings-panel';
 import { useWebSocket } from '../../contexts/WebSocketContext';
@@ -52,6 +53,8 @@ export default function AppContent() {
 function AppContentInner() {
   const navigate = useNavigate();
   const { sessionId } = useParams<{ sessionId?: string }>();
+  // MYMU Flows: /flows… shows the Flows page in the main area; the shell stays.
+  const showFlows = isFlowsPath(useLocation().pathname);
   const { t } = useTranslation('common');
   const { isMobile } = useDeviceSettings({ trackPWA: false });
   const { ws, sendMessage, subscribe } = useWebSocket();
@@ -182,6 +185,12 @@ function AppContentInner() {
     };
   }, [navigate, refreshProjectsSilently, setActiveTab, setSidebarOpen]);
 
+  // Opening a Flows page from the sidebar closes the mobile drawer, as opening a chat does.
+  const flowsPathname = useLocation().pathname;
+  useEffect(() => {
+    if (isFlowsPath(flowsPathname)) setSidebarOpen(false);
+  }, [flowsPathname, setSidebarOpen]);
+
   // Pending tool permissions are recovered through the `chat.subscribe` flow:
   // the `chat_subscribed` ack carries them on session open and on reconnect,
   // so no separate permission-recovery message is needed here.
@@ -242,6 +251,9 @@ function AppContentInner() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
+        {showFlows ? (
+          <FlowsPage isMobile={isMobile} onMenuClick={() => setSidebarOpen(true)} />
+        ) : (
         <MainContent
           selectedProject={selectedProject}
           selectedSession={selectedSession}
@@ -268,6 +280,7 @@ function AppContentInner() {
           onProjectSelect={handleProjectSelect}
           onProjectsRefresh={() => void refreshProjectsSilently()}
         />
+        )}
       </div>
 
       <CommandPalette

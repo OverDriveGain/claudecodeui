@@ -44,6 +44,8 @@ export type RealtimeClientConnection = {
   agentAllow?: string[] | null;
   /** The linux user this connection's account maps to (path-based project visibility). */
   linuxUser?: string | null;
+  /** The signed-in user of this connection, so a push meant for one user (a flow update) reaches only their sockets. */
+  userId?: string | number | null;
 };
 
 /**
@@ -1312,4 +1314,147 @@ export type MobilePushAlert = {
   projectId?: string | null;
   collapseId?: string | null;
   kind?: 'needs_input' | null;
+  /** Set on a flow alert ("needs you" / "ready for your approval"): the flow to open. */
+  flowId?: string | null;
+};
+
+// ---------------------------
+//----------------- FLOW TYPES ------------
+
+/**
+ * Who takes part in a flow, as stored and as sent to clients (wire contract with
+ * the MyMu apps — see the flows contract). `kind: 'agent'` is an existing roster
+ * agent driven in its own conversation; `kind: 'fresh'` is a session the server
+ * starts in the project folder for this flow. `sessionId` is null for a fresh
+ * participant until its session exists. `sameProject` false means the participant
+ * cannot be assumed to read the project folder, so prompts carry the texts.
+ */
+export type FlowParticipant = {
+  kind: 'agent' | 'fresh';
+  provider: string;
+  model: string | null;
+  name: string;
+  sessionId: string | null;
+  sameProject: boolean;
+};
+
+/**
+ * Why a flow step waits for the human. `permission` and `question` clear by
+ * themselves once answered in the participant's chat; the other kinds wait for
+ * an explicit retry.
+ */
+export type FlowStepNeeds = {
+  kind: 'permission' | 'question' | 'limit' | 'no_result' | 'error' | 'interrupted';
+  message: string;
+};
+
+/** State of one flow step. The approve step is `needs_you` while it is the human's turn. */
+export type FlowStepState = 'waiting' | 'working' | 'done' | 'needs_you' | 'failed';
+
+/**
+ * One step of a flow (wire contract). `participant` is -1 for the writer and the
+ * reviewer index otherwise; it is stored only and never needed by clients.
+ */
+export type FlowStep = {
+  id: string;
+  role: 'write' | 'review' | 'fix' | 'approve';
+  round: number;
+  title: string;
+  who: string;
+  participant: number;
+  state: FlowStepState;
+  sessionId: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  note: string | null;
+  needs: FlowStepNeeds | null;
+};
+
+/** One reviewer finding, numbered by the server; `fixed` is null until the writer reported on it. */
+export type FlowFinding = {
+  id: string;
+  round: number;
+  text: string;
+  by: string;
+  fixed: boolean | null;
+  note: string | null;
+};
+
+/** Lifecycle of a flow. `approved`, `stopped` and `failed` are final. */
+export type FlowState = 'running' | 'needs_you' | 'awaiting_approval' | 'approved' | 'stopped' | 'failed';
+
+/**
+ * A flow as stored on disk. `owner` carries the creating user's id and the
+ * visibility context its background turns run under; it is never sent to clients.
+ */
+export type FlowRecord = {
+  id: string;
+  projectId: string;
+  projectPath: string;
+  projectName: string;
+  title: string;
+  task: string;
+  state: FlowState;
+  round: number;
+  roundNote: string | null;
+  writer: FlowParticipant;
+  reviewers: FlowParticipant[];
+  steps: FlowStep[];
+  findings: FlowFinding[];
+  changes: string[];
+  documentPath: string;
+  createdAt: string;
+  updatedAt: string;
+  endedAt: string | null;
+  owner: {
+    userId: string | number | null;
+    agentAllowRaw: string | null;
+    agentDenyRaw: string | null;
+    linuxUser: string | null;
+  };
+};
+
+/**
+ * What one participant turn produced, as the flow engine needs it: the reply
+ * text of the turn, or why there is none. `needs` is set when the turn ended in
+ * a way the human has to look at (error, usage limit).
+ */
+export type FlowTurnOutcome = {
+  ok: boolean;
+  text: string;
+  needs: FlowStepNeeds | null;
+};
+
+/** Callbacks a running participant turn uses to report that it waits on the human, and that it no longer does. */
+export type FlowTurnHooks = {
+  onNeeds(needs: FlowStepNeeds): void;
+  onCleared(): void;
+};
+
+/**
+ * A provider that can be started fresh for a flow on this host (wire contract):
+ * `available` false comes with the `reason` shown to the person.
+ */
+export type FlowFreshProvider = {
+  provider: string;
+  label: string;
+  available: boolean;
+  reason?: string;
+  models: Array<{ value: string; label: string }>;
+  defaultModel: string | null;
+};
+
+/**
+ * Everything the flow engine needs from the rest of the server, so the engine
+ * can be exercised with stand-ins. `runTurn` resolves when the participant's
+ * turn has ended; `openFresh` creates the session of a fresh participant and
+ * returns its id; `closeFresh` releases whatever `openFresh` started.
+ */
+export type FlowDrivers = {
+  openFresh(flow: FlowRecord, participant: FlowParticipant, role: 'writer' | 'reviewer', index: number): Promise<string>;
+  closeFresh(flow: FlowRecord, participant: FlowParticipant): Promise<void>;
+  runTurn(flow: FlowRecord, participant: FlowParticipant, role: 'writer' | 'reviewer', prompt: string, hooks: FlowTurnHooks): Promise<FlowTurnOutcome>;
+  abortTurn(flow: FlowRecord, participant: FlowParticipant): Promise<void>;
+  notify(flow: FlowRecord, kind: 'needs_you' | 'ready', message: string, sessionId: string | null): void;
+  broadcast(flow: FlowRecord): void;
 };

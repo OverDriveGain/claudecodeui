@@ -595,6 +595,7 @@ export function handleChatConnection(
   (ws as unknown as Record<string, unknown>).agentAllow = parseAgentAllow(agentAllowRaw);
   (ws as unknown as Record<string, unknown>).linuxUser = wsLinuxUser;
   (ws as unknown as Record<string, unknown>).agentDeny = parseAgentDeny(agentDenyRaw);
+  (ws as unknown as Record<string, unknown>).userId = userId;
 
   // MYMU: any client-originated frame refreshes this socket's presence liveness
   // clock, so a foregrounded (active) app keeps suppressing pushes while a

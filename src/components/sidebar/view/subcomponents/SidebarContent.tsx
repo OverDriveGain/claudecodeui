@@ -14,6 +14,7 @@ import SidebarFooter from './SidebarFooter';
 import SidebarHeader from './SidebarHeader';
 import SidebarProjectList, { type SidebarProjectListProps } from './SidebarProjectList';
 import SidebarConversationsList from './SidebarConversationsList';
+import SidebarFlowsProjects from '../../../flows/SidebarFlowsProjects';
 
 function HighlightedSnippet({ snippet, highlights }: { snippet: string; highlights: { start: number; end: number }[] }) {
   const parts: ReactNode[] = [];
@@ -698,7 +699,11 @@ export default function SidebarContent({
             t={t}
           />
         ) : (
-          <SidebarProjectList {...projectListProps} />
+          <>
+            {/* MYMU Flows: the Projects tab leads with the Flows projects; the session tree stays below. */}
+            <SidebarFlowsProjects />
+            <SidebarProjectList {...projectListProps} />
+          </>
         )}
       </ScrollArea>
 

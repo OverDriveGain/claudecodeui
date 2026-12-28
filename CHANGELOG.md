@@ -2,6 +2,17 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.57] — MyMu (2026-12-28)
+
+### Flows (MyMu)
+- **Projects and flows.** A project is a folder on this host, one knowledge file `PROJECT.md` in it, and its flows. A flow has one writer and one or more reviewers: the writer writes a document into the project folder, all reviewers review it at once, the writer merges the findings and fixes the document, then the flow stops for the person — Approve, Another round (with an optional note), or Stop. Nothing is final without the person.
+  - Writer and reviewers can be existing agents (a reviewer also from another project; it then gets the document and `PROJECT.md` inside the prompt) or fresh sessions started in the project folder: Claude Code, Codex, OpenCode and Antigravity. Fresh Kimi and Vibe sessions are not offered yet.
+  - A participant that waits on a permission, asks a question, hits a usage limit, fails or ends without a result turns its step into "needs you" with the session to open; push notifications for "needs you" and "ready for your approval".
+  - Findings are numbered by the server and answered per number by the writer (fixed / not fixed / same as); what the server read is kept under `<project>/.flows/<flowId>/`.
+  - After a server restart a step that was mid-turn waits for a retry; nothing is re-sent on its own.
+  - API under `/api/flows` (projects, knowledge, providers, flows, approve / round / stop / retry, document); live `{kind:"flow"}` frame on the chat socket.
+  - Web: Projects and flows pages (`/flows`), reachable from the sidebar's folder tab.
+
 ## [1.37.56] — MyMu (2026-12-28)
 
 ### Added

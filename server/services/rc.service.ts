@@ -178,9 +178,25 @@ function parsePatterns(raw: string | undefined): RegExp[] {
 function captureDenies(title: string): boolean {
   return parsePatterns(process.env.RC_AGENT_DENY).some((re) => re.test(title));
 }
+// Agents this server started itself for a flow (one broker per fresh session).
+// They are part of the deployment's own work, so they pass the allow-list for
+// as long as the flow lives; an explicit deny still wins.
+const runtimeAllowedNames = new Set<string>();
+
+/** Lets an agent this server just started pass the capture allow-list. Consumer: flows module (fresh flow sessions). */
+export function allowAgentNameAtRuntime(name: string): void {
+  if (name) runtimeAllowedNames.add(name.toLowerCase());
+}
+
+/** Takes back `allowAgentNameAtRuntime` once the agent is stopped. Consumer: flows module. */
+export function revokeRuntimeAgentName(name: string): void {
+  runtimeAllowedNames.delete(name.toLowerCase());
+}
+
 function captureAllows(title: string): boolean {
   const allow = parsePatterns(process.env.RC_AGENT_ALLOW);
   if (captureDenies(title)) return false;
+  if (runtimeAllowedNames.has(title.toLowerCase())) return true;
   if (allow.length > 0 && !allow.some((re) => re.test(title))) return false;
   return true;
 }

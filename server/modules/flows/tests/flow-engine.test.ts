@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, test } from 'node:test';
+
+import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
+import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
+import { parseFindings, parseFixReport, slugify, titleFromTask } from '@/modules/flows/services/flow-text.service.js';
+import type { FlowDrivers, FlowParticipant, FlowRecord, FlowTurnHooks, FlowTurnOutcome } from '@/shared/types.js';
+import { AppError } from '@/shared/utils.js';
+
+type Turn = { participant: FlowParticipant; role: string; prompt: string; hooks: FlowTurnHooks; resolve(outcome: FlowTurnOutcome): void };
+
+let root = '';
+let projectPath = '';
+let turns: Turn[] = [];
+let notices: Array<{ kind: string; message: string; sessionId: string | null }> = [];
+let opened: string[] = [];
+let closed: string[] = [];
+let aborted: string[] = [];
+
+const owner = { userId: 1, agentAllowRaw: null, agentDenyRaw: null, linuxUser: null };
+const ok = (text: string): FlowTurnOutcome => ({ ok: true, text, needs: null });
+const tick = () => new Promise((resolve) => { setImmediate(resolve); });
+const agent = (name: string, sameProject = true): FlowParticipant =>
+  ({ kind: 'agent', provider: 'claude', model: null, name, sessionId: `cse_${name}`, sameProject });
+const fresh = (provider: string): FlowParticipant =>
+  ({ kind: 'fresh', provider, model: null, name: `new ${provider} session`, sessionId: null, sameProject: true });
+
+function drivers(): FlowDrivers {
+  return {
+    async openFresh(_flow, participant) {
+      opened.push(participant.name);
+      return `fresh-${opened.length}`;
+    },
+    async closeFresh(_flow, participant) {
+      closed.push(participant.name);
+    },
+    runTurn(_flow, participant, role, prompt, hooks) {
+      return new Promise<FlowTurnOutcome>((resolve) => {
+        turns.push({ participant, role, prompt, hooks, resolve });
+      });
+    },
+    async abortTurn(_flow, participant) {
+      aborted.push(participant.name);
+    },
+    notify(_flow, kind, message, sessionId) {
+      notices.push({ kind, message, sessionId });
+    },
+    broadcast() {},
+  };
+}
+
+function makeEngine() {
+  return createFlowEngine(drivers(), createFlowStore(path.join(root, 'store')));
+}
+
+function start(engine: ReturnType<typeof makeEngine>, reviewers: FlowParticipant[], writer: FlowParticipant = agent('writer')): FlowRecord {
+  return engine.create({
+    project: { id: 'p1', path: projectPath, name: 'Demo' },
+    title: 'Pairing requirements',
+    task: 'Write the requirements for QR pairing.',
+    writer,
+    reviewers,
+    owner,
+  });
+}
+
+/** Answers the newest open turn of a participant. */
+async function answer(name: string, outcome: FlowTurnOutcome, before?: () => void): Promise<Turn> {
+  const index = turns.findIndex((turn) => turn.participant.name === name);
+  assert.ok(index >= 0, `no open turn for ${name}`);
+  const [turn] = turns.splice(index, 1);
+  before?.();
+  turn.resolve(outcome);
+  await tick();
+  await tick();
+  return turn;
+}
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'flows-test-'));
+  projectPath = path.join(root, 'project');
+  fs.mkdirSync(projectPath);
+  fs.writeFileSync(path.join(projectPath, 'PROJECT.md'), 'Rule one: be testable.');
+  turns = [];
+  notices = [];
+  opened = [];
+  closed = [];
+  aborted = [];
+});
+
+afterEach(() => {
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a flow runs write → reviews in parallel → fix → stops for approval', async () => {
+  const engine = makeEngine();
+  const flow = start(engine, [fresh('codex'), agent('outsider', false)]);
+  await tick();
+
+  assert.equal(flow.documentPath, path.join(projectPath, 'pairing-requirements.md'));
+  assert.deepEqual(flow.steps.map((step) => [step.role, step.state]), [
+    ['write', 'working'], ['review', 'waiting'], ['review', 'waiting'], ['fix', 'waiting'], ['approve', 'waiting'],
+  ]);
+  assert.equal(turns.length, 1);
+  assert.match(turns[0].prompt, /PROJECT\.md first/);
+  assert.match(turns[0].prompt, /pairing-requirements\.md/);
+
+  await answer('writer', ok('Done.\nDRAFT WRITTEN'), () => fs.writeFileSync(flow.documentPath, '# Pairing\nThe code expires after 5 minutes.'));
+
+  // Both reviewers are asked at once; the fresh one got a session first.
+  assert.deepEqual(turns.map((turn) => turn.participant.name).sort(), ['new codex session', 'outsider']);
+  assert.deepEqual(opened, ['new codex session']);
+  const insider = turns.find((turn) => turn.participant.name === 'new codex session');
+  const outsider = turns.find((turn) => turn.participant.name === 'outsider');
+  assert.match(insider?.prompt ?? '', /Read the document: /);
+  assert.doesNotMatch(insider?.prompt ?? '', /expires after 5 minutes/);
+  assert.match(outsider?.prompt ?? '', /expires after 5 minutes/, 'a reviewer outside the folder gets the document text');
+  assert.match(outsider?.prompt ?? '', /Rule one: be testable/, 'and the PROJECT.md text');
+
+  await answer('outsider', ok('Looked at it.\n\nFINDINGS\n- Nothing says what happens when two phones scan the same code.\n- No requirement for removing a paired phone.\nEND'));
+  assert.equal(flow.state, 'running');
+  assert.equal(turns.length, 1, 'the fix waits for every reviewer');
+  await answer('new codex session', ok('**FINDINGS**\n1. The 5-minute expiry contradicts "pairing can be resumed later".\nEND'));
+
+  assert.deepEqual(flow.findings.map((finding) => [finding.id, finding.by]), [
+    ['F1', 'outsider'], ['F2', 'outsider'], ['F3', 'new codex session'],
+  ]);
+  assert.equal(turns.length, 1);
+  assert.match(turns[0].prompt, /F3 \(by new codex session\): The 5-minute expiry/);
+
+  await answer('writer', ok('RESULTS\nF1: fixed — added a rule for a second scan\nF2: not fixed — out of scope for pairing\nF3: same as F1\nCHANGES\n- New section "Second scan"\n- Expiry wording aligned\nEND'));
+
+  assert.equal(flow.state, 'awaiting_approval');
+  assert.deepEqual(flow.findings.map((finding) => finding.fixed), [true, false, true]);
+  assert.equal(flow.findings[1].note, 'out of scope for pairing');
+  assert.deepEqual(flow.changes, ['New section "Second scan"', 'Expiry wording aligned']);
+  assert.equal(flow.steps.at(-1)?.state, 'needs_you');
+  assert.deepEqual(notices.map((notice) => notice.kind), ['ready']);
+  assert.ok(fs.existsSync(path.join(projectPath, '.flows', flow.id, 'round-1-report.md')));
+
+  const wire = engine.toWire(flow, true) as Record<string, unknown>;
+  assert.equal(wire.owner, undefined, 'the owner context never leaves the server');
+  assert.equal(wire.needsYou, null);
+
+  engine.approve(flow.id, 1);
+  assert.equal(flow.state, 'approved');
+  await tick();
+  assert.match(turns[0].prompt, /approved the document/);
+  await answer('writer', ok('ok'));
+  assert.deepEqual(closed, ['new codex session'], 'fresh sessions are released after approval');
+});
+
+test('another round reviews the revised document with the note and the earlier outcome', async () => {
+  const engine = makeEngine();
+  const flow = start(engine, [agent('rev')]);
+  await tick();
+  await answer('writer', ok('DRAFT WRITTEN'), () => fs.writeFileSync(flow.documentPath, 'v1'));
+  await answer('rev', ok('FINDINGS\n- Missing failure case.\nEND'));
+  await answer('writer', ok('RESULTS\nF1: fixed — added it\nCHANGES\n- failure case\nEND'));
+  assert.equal(flow.state, 'awaiting_approval');
+
+  engine.anotherRound(flow.id, 1, 'Check the expiry numbers.');
+  await tick();
+  assert.equal(flow.round, 2);
+  assert.equal(flow.state, 'running');
+  assert.equal(flow.steps.filter((step) => step.role === 'write').length, 1, 'no second write step');
+  assert.match(turns[0].prompt, /round 2/);
+  assert.match(turns[0].prompt, /F1: Missing failure case\. \[fixed — added it\]/);
+  assert.match(turns[0].prompt, /Check the expiry numbers/);
+
+  await answer('rev', ok('FINDINGS\n- none\nEND'));
+  assert.equal(flow.state, 'awaiting_approval', 'a round without findings needs no fix turn');
+  assert.equal(flow.steps.find((step) => step.role === 'fix' && step.round === 2)?.note, 'No findings — nothing to fix');
+  assert.throws(() => engine.anotherRound('nope', 1, null), (error: unknown) => error instanceof AppError && error.code === 'FLOW_NOT_FOUND');
+  assert.throws(() => engine.get(flow.id, 2), (error: unknown) => error instanceof AppError && error.code === 'FLOW_NOT_FOUND', 'another user cannot see it');
+});
+
+test('a participant that cannot go on turns the step into "needs you" instead of hanging', async () => {
+  const engine = makeEngine();
+  const flow = start(engine, [agent('rev')]);
+  await tick();
+
+  // A permission prompt: needs you with the session, and it clears by itself.
+  turns[0].hooks.onNeeds({ kind: 'permission', message: 'Waiting for your permission: Write' });
+  assert.equal(flow.state, 'needs_you');
+  assert.deepEqual((engine.toWire(flow, false) as { needsYou: unknown }).needsYou, {
+    stepId: 's1', sessionId: 'cse_writer', kind: 'permission', message: 'Waiting for your permission: Write',
+  });
+  assert.deepEqual(notices.map((notice) => [notice.kind, notice.sessionId]), [['needs_you', 'cse_writer']]);
+  turns[0].hooks.onCleared();
+  assert.equal(flow.state, 'running');
+
+  // The turn ends, but the file was never written.
+  await answer('writer', ok('Should the code be numeric?'));
+  assert.equal(flow.steps[0].state, 'needs_you');
+  assert.equal(flow.steps[0].needs?.kind, 'no_result');
+  assert.equal(turns.length, 0, 'nothing else starts');
+
+  engine.retry(flow.id, 1, 's1');
+  await tick();
+  assert.match(turns[0].prompt, /waiting for your draft/, 'a retry after a missing result only asks for the result');
+  await answer('writer', ok('DRAFT WRITTEN'), () => fs.writeFileSync(flow.documentPath, 'v1'));
+
+  // A reviewer hits a usage limit, then answers without a findings block.
+  await answer('rev', { ok: false, text: '', needs: { kind: 'limit', message: 'Usage limit reached.' } });
+  assert.equal(flow.state, 'needs_you');
+  assert.equal(flow.steps[1].needs?.kind, 'limit');
+  engine.retry(flow.id, 1, null);
+  await tick();
+  await answer('rev', ok('I think it is fine overall.'));
+  assert.equal(flow.steps[1].needs?.kind, 'no_result');
+  assert.throws(() => engine.approve(flow.id, 1), (error: unknown) => error instanceof AppError && error.code === 'FLOW_NOT_AWAITING_APPROVAL');
+});
+
+test('stop ends the flow, stops running turns, releases fresh sessions and ignores late answers', async () => {
+  const engine = makeEngine();
+  const flow = start(engine, [fresh('claude')], fresh('codex'));
+  await tick();
+  await tick();
+  const late = turns[0];
+  await engine.stop(flow.id, 1);
+  assert.equal(flow.state, 'stopped');
+  assert.deepEqual(aborted, ['new codex session']);
+  assert.deepEqual(closed.sort(), ['new claude session', 'new codex session']);
+  late.resolve(ok('DRAFT WRITTEN'));
+  await tick();
+  assert.equal(flow.state, 'stopped');
+  assert.equal(flow.steps[0].state, 'failed');
+  assert.throws(() => engine.retry(flow.id, 1, null), (error: unknown) => error instanceof AppError && error.code === 'FLOW_ENDED');
+  engine.remove(flow.id, 1);
+  assert.equal(engine.list(1).length, 0);
+});
+
+test('after a server restart a step that was mid-turn waits for a retry; nothing is re-sent on its own', async () => {
+  const first = makeEngine();
+  const flow = start(first, [agent('rev')]);
+  await tick();
+  assert.equal(turns.length, 1);
+  turns = [];
+
+  const second = makeEngine();
+  second.resumeAfterRestart();
+  await tick();
+  const restored = second.get(flow.id, 1);
+  assert.equal(restored.state, 'needs_you');
+  assert.equal(restored.steps[0].needs?.kind, 'interrupted');
+  assert.equal(turns.length, 0);
+  second.retry(flow.id, 1, null);
+  await tick();
+  assert.equal(turns.length, 1);
+  assert.match(turns[0].prompt, /You are the WRITER/);
+});
+
+test('reply readers accept the variants models produce', () => {
+  assert.deepEqual(parseFindings('FINDINGS\n- a\n  continued\n* b\nEND\ntrailing'), ['a continued', 'b']);
+  assert.deepEqual(parseFindings('## Findings:\n1) first\n2) second'), ['first', 'second']);
+  assert.deepEqual(parseFindings('FINDINGS\n- none\nEND'), []);
+  assert.deepEqual(parseFindings('FINDINGS\nnone\nEND'), []);
+  assert.deepEqual(parseFindings('Some points:\n- loose one\n- loose two'), ['loose one', 'loose two']);
+  assert.equal(parseFindings('All good, no list here.'), null);
+
+  const report = parseFixReport('RESULTS\n- **F1**: Fixed - reworded\nF2 — not fixed: by design\nF3: same as F1\nF9: fixed — unknown id\nCHANGES\n- one\nEND', ['F1', 'F2', 'F3']);
+  assert.ok(report);
+  assert.deepEqual([...report.results.entries()].map(([id, result]) => [id, result.fixed]), [['F1', true], ['F2', false], ['F3', true]]);
+  assert.equal(report.results.get('F2')?.note, 'by design');
+  assert.deepEqual(report.changes, ['one']);
+  assert.equal(parseFixReport('I fixed everything.', ['F1']), null);
+
+  assert.equal(slugify('QR pairing — requirements!'), 'qr-pairing-requirements');
+  assert.equal(slugify('???'), 'document');
+  assert.equal(titleFromTask('Write the requirements for QR pairing: what the install command does.'), 'Requirements for QR pairing');
+  assert.equal(titleFromTask('Write short requirements (max 25 lines) for a "forgot password" feature'), 'Short requirements');
+  assert.equal(titleFromTask('Describe how the nightly export job for the billing data of the'), 'Describe how the nightly export job');
+});

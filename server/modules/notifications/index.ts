@@ -15,6 +15,8 @@ export {
   notifyTurnCompleted,
   // Used by the live-agent gateway (rc-channel) to push "an agent is waiting on you" for open approvals/questions.
   notifyNeedsInput,
+  // Used by the flows module to push "a flow needs you" and "ready for your approval".
+  notifyFlowAttention,
 } from '@/modules/notifications/services/notification-orchestrator.service.js';
 // Native (APNs) push device registry sender + configuration probe.
 export { APNS_CHANNEL, isApnsConfigured, sendApnsToUser } from '@/modules/notifications/services/apns.service.js';

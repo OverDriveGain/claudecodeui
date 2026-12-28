@@ -135,6 +135,7 @@ function sendOne(production: boolean, jwt: string, deviceToken: string, topic: s
       sessionId: alert.sessionId ?? null,
       projectId: alert.projectId ?? null,
       ...(needsInput ? { kind: 'needs_input' } : {}),
+      ...(alert.flowId ? { flowId: alert.flowId } : {}),
     };
 
     const headers: Record<string, string | number> = {

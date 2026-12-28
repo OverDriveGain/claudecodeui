@@ -19,6 +19,7 @@ import {
     providerRuntimeService,
 } from '@/modules/providers/index.js';
 import { createWebSocketServer, setRelayDependencies } from '@/modules/websocket/index.js';
+import { flowsRoutes, resumeFlowsAfterRestart, setFlowRelayDependencies } from '@/modules/flows/index.js';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
 import { MAX_INCOMING_FILE_BYTES } from '@/services/incoming-files.js';
@@ -194,6 +195,27 @@ setRelayDependencies({
     resolveRemotePermission: (requestId, decision) =>
         resolveOcPermission(requestId, decision) || resolveCxPerm(requestId, decision) || resolveKmPerm(requestId, decision) || resolveVbPerm(requestId, decision) || resolveAgPerm(requestId, decision) || resolveRemotePermission(requestId, decision),
 });
+// MYMU: flows drive live agents through the same channel mux as the chat socket.
+setFlowRelayDependencies({
+    queryRemoteChannel: (command, options, writer) => {
+        const target = (options as { remoteControl?: string })?.remoteControl ?? '';
+        if (isOcSessionId(target)) return queryOcChannel(command, options, writer);
+        if (isCxSessionId(target)) return queryCxChannel(command, options, writer);
+        if (isKmSessionId(target)) return queryKmChannel(command, options, writer);
+        if (isVbSessionId(target)) return queryVbChannel(command, options, writer);
+        if (isAgSessionId(target)) return queryAgChannel(command, options, writer);
+        return queryRemoteChannel(command, options, writer);
+    },
+    abortRemoteSession: (sessionId) => {
+        if (isOcSessionId(sessionId)) return abortOcSession(sessionId);
+        if (isCxSessionId(sessionId)) return abortCxSession(sessionId);
+        if (isKmSessionId(sessionId)) return abortKmSession(sessionId);
+        if (isVbSessionId(sessionId)) return abortVbSession(sessionId);
+        if (isAgSessionId(sessionId)) return abortAgSession(sessionId);
+        return abortRemoteSession(sessionId);
+    },
+});
+
 
 const wss = createWebSocketServer(server, {
     verifyClient: {
@@ -316,6 +338,9 @@ app.use('/api/providers', authenticateToken, providerRoutes);
 app.use('/api/agent', agentRoutes);
 
 app.use('/api/voice', authenticateToken, voiceRoutes);
+
+// MYMU: projects with PROJECT.md and writer/reviewer flows.
+app.use('/api/flows', authenticateToken, flowsRoutes);
 
 // Serve public files (like api-docs.html)
 app.use(express.static(path.join(APP_ROOT, 'public')));
@@ -481,6 +506,8 @@ async function startServer() {
    
         server.listen(SERVER_PORT, HOST, async () => {
             const appInstallPath = APP_ROOT;
+            // MYMU: a flow that was mid-step when the server went down waits for the person; untouched steps go on.
+            try { resumeFlowsAfterRestart(); } catch (error) { console.warn('[WARN] Could not resume flows:', (error as Error).message); }
             await writeLocalServerMarker().catch((error) => {
                 console.warn('[WARN] Could not write local server marker:', error.message);
             });
