@@ -12,7 +12,8 @@ import {
 } from '@/modules/providers/index.js';
 import { chatRunRegistry, connectedClients, WS_OPEN_STATE } from '@/modules/websocket/index.js';
 import { allowAgentNameAtRuntime, listRemoteAgents, revokeRuntimeAgentName } from '@/services/rc.service.js';
-import { currentAgentAllow, runWithUserContext } from '@/services/user-context.js';
+import { currentAgentAllow, currentLinuxUser, runWithUserContext } from '@/services/user-context.js';
+import { SERVICE_USER } from '@/services/user-fs.js';
 import type {
   AnyRecord,
   FlowDrivers,
@@ -379,6 +380,15 @@ export function setFlowBroadcaster(summarize: (flow: FlowRecord) => unknown): vo
  * current user. Consumer: flows routes (`GET /api/flows/providers`).
  */
 export async function listFreshProviders(): Promise<FlowFreshProvider[]> {
+  // A fresh session runs as the server's own Linux user, on that user's
+  // sign-ins. An account that maps to another Linux user must never get a
+  // session started as someone else, so for it every fresh type is off.
+  const tenant = currentLinuxUser();
+  if (tenant && tenant !== SERVICE_USER) {
+    const reason = 'Fresh sessions are not available for your account on this host yet: the server cannot start them as your own user. Pick existing agents instead.';
+    return [...LOCAL_FRESH, { provider: 'antigravity', label: 'Antigravity' }, { provider: 'kimi', label: 'Kimi Code' }, { provider: 'vibe', label: 'Mistral Vibe' }]
+      .map(({ provider, label }) => ({ provider, label, available: false, reason, models: [], defaultModel: null }));
+  }
   const providers: FlowFreshProvider[] = [];
   for (const { provider, label } of LOCAL_FRESH) {
     let available = false;

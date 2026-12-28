@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 
 import {
@@ -13,6 +12,7 @@ import {
   slugify,
   titleFromTask,
 } from '@/modules/flows/services/flow-text.service.js';
+import type { flowFiles } from '@/modules/flows/services/flow-files.service.js';
 import type { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import type {
   FlowDrivers,
@@ -60,22 +60,8 @@ const nowIso = (): string => new Date().toISOString();
 const participantOf = (flow: FlowRecord, step: FlowStep): FlowParticipant =>
   (step.participant < 0 ? flow.writer : flow.reviewers[step.participant]);
 
-function readText(file: string): string | null {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
 /** Client shape of a flow: no owner, no stored-only fields, with the document facts and the first step that needs the person. */
 function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
-  let documentStat: fs.Stats | null = null;
-  try {
-    documentStat = fs.statSync(flow.documentPath);
-  } catch {
-    documentStat = null;
-  }
   const waiting = flow.state === 'needs_you'
     ? flow.steps.find((step) => step.role !== 'approve' && (step.state === 'needs_you' || step.state === 'failed'))
     : undefined;
@@ -90,8 +76,8 @@ function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
     document: {
       path: flow.documentPath,
       name: path.basename(flow.documentPath),
-      exists: Boolean(documentStat),
-      updatedAt: documentStat ? documentStat.mtime.toISOString() : null,
+      exists: Boolean(flow.documentSeenAt),
+      updatedAt: flow.documentSeenAt,
     },
     needsYou: waiting
       ? { stepId: waiting.id, sessionId: waiting.sessionId, kind: waiting.needs?.kind ?? 'error', message: waiting.needs?.message ?? waiting.note ?? '' }
@@ -111,7 +97,7 @@ function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
 }
 
 /** Used by the flows barrel (the live engine) and by the flow tests (stand-in drivers and a temp store). */
-export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof createFlowStore>) {
+export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof createFlowStore>, files: typeof flowFiles) {
   const flows = new Map<string, FlowRecord>();
   // Bumped on every start of a step; a turn that returns for an older attempt is ignored.
   const attempts = new Map<string, number>();
@@ -124,7 +110,11 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
   function load(): void {
     if (loaded) return;
     loaded = true;
-    for (const flow of store.loadFlows()) flows.set(flow.id, flow);
+    for (const flow of store.loadFlows()) {
+      // Flows stored before the document time was kept.
+      if (flow.documentSeenAt === undefined) flow.documentSeenAt = files.modifiedAt(flow.documentPath);
+      flows.set(flow.id, flow);
+    }
   }
 
   function touch(flow: FlowRecord): void {
@@ -148,16 +138,15 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
   }
 
   /** Keeps what the server read from a turn next to the project, for people and agents to read later. Best effort. */
-  function saveArtifact(flow: FlowRecord, name: string, text: string): void {
+  async function saveArtifact(flow: FlowRecord, name: string, text: string): Promise<void> {
     try {
-      fs.mkdirSync(flowDir(flow), { recursive: true });
-      fs.writeFileSync(path.join(flowDir(flow), name), text);
+      await files.write(path.join(flowDir(flow), name), text);
     } catch (error) {
       console.warn('[flows] could not write flow file', { id: flow.id, name, error: (error as Error).message });
     }
   }
 
-  function promptContext(flow: FlowRecord) {
+  async function promptContext(flow: FlowRecord) {
     const knowledgePath = path.join(flow.projectPath, 'PROJECT.md');
     return {
       projectName: flow.projectName,
@@ -165,21 +154,21 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
       documentPath: flow.documentPath,
       task: flow.task,
       knowledgePath,
-      knowledgeText: readText(knowledgePath),
+      knowledgeText: await files.read(knowledgePath),
     };
   }
 
-  function buildPrompt(flow: FlowRecord, step: FlowStep): string {
+  async function buildPrompt(flow: FlowRecord, step: FlowStep): Promise<string> {
     if (reminders.delete(key(flow, step)) && step.role !== 'approve') {
       return buildResultReminder(step.role, flow.documentPath);
     }
-    const context = promptContext(flow);
+    const context = await promptContext(flow);
     if (step.role === 'write') return buildWritePrompt(context);
     if (step.role === 'review') {
       const participant = participantOf(flow, step);
       return buildReviewPrompt(context, {
         canReadFolder: participant.sameProject,
-        documentText: readText(flow.documentPath) ?? '',
+        documentText: (await files.read(flow.documentPath)) ?? '',
         round: step.round,
         note: flow.roundNote,
         earlier: flow.findings.filter((finding) => finding.round < step.round),
@@ -200,7 +189,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
     }
   }
 
-  function finishStep(flow: FlowRecord, step: FlowStep, outcome: FlowTurnOutcome): void {
+  async function finishStep(flow: FlowRecord, step: FlowStep, outcome: FlowTurnOutcome): Promise<void> {
     const participant = participantOf(flow, step);
     if (outcome.needs) {
       setNeeds(flow, step, outcome.needs);
@@ -219,11 +208,12 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
     };
 
     if (step.role === 'write') {
-      const text = readText(flow.documentPath);
+      const text = await files.read(flow.documentPath);
       if (text === null || text.trim() === '') {
         noResult(`The turn ended but ${path.basename(flow.documentPath)} was not written. Open the chat to see why, then retry.`);
         return;
       }
+      flow.documentSeenAt = files.modifiedAt(flow.documentPath) ?? nowIso();
       done(null);
       return;
     }
@@ -239,7 +229,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
         next += 1;
         flow.findings.push({ id: `F${next}`, round: step.round, text, by: participant.name, fixed: null, note: null });
       }
-      saveArtifact(flow, `round-${step.round}-review-${step.participant + 1}-${slugify(participant.name)}.md`, outcome.text);
+      await saveArtifact(flow, `round-${step.round}-review-${step.participant + 1}-${slugify(participant.name)}.md`, outcome.text);
       done(found.length === 1 ? '1 finding' : `${found.length} findings`);
       return;
     }
@@ -257,7 +247,8 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
       finding.note = result.note;
     }
     flow.changes = report.changes;
-    saveArtifact(flow, `round-${step.round}-report.md`, outcome.text);
+    flow.documentSeenAt = files.modifiedAt(flow.documentPath) ?? nowIso();
+    await saveArtifact(flow, `round-${step.round}-report.md`, outcome.text);
     const fixed = current.filter((finding) => finding.fixed === true).length;
     done(`${fixed} of ${current.length} fixed`);
   }
@@ -285,7 +276,9 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
           step.sessionId = participant.sessionId;
           touch(flow);
         }
-        const outcome = await drivers.runTurn(flow, participant, role, buildPrompt(flow, step), {
+        const prompt = await buildPrompt(flow, step);
+        if (!current()) return;
+        const outcome = await drivers.runTurn(flow, participant, role, prompt, {
           onNeeds: (needs) => {
             if (current() && (step.state === 'working' || step.state === 'needs_you')) setNeeds(flow, step, needs);
           },
@@ -298,7 +291,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
           },
         });
         if (!current()) return;
-        finishStep(flow, step, outcome);
+        await finishStep(flow, step, outcome);
       } catch (error) {
         if (!current()) return;
         setNeeds(flow, step, { kind: 'error', message: (error as Error).message || 'The step failed.' });
@@ -362,12 +355,12 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
     add('approve', -1, 'Nothing is final before this');
   }
 
-  function uniqueDocumentPath(projectPath: string, title: string): string {
+  async function uniqueDocumentPath(projectPath: string, title: string): Promise<string> {
     const stem = slugify(title);
     for (let n = 1; n < 100; n += 1) {
       const candidate = path.join(projectPath, `${stem}${n === 1 ? '' : `-${n}`}.md`);
       const takenByFlow = [...flows.values()].some((flow) => flow.documentPath === candidate);
-      if (!takenByFlow && !fs.existsSync(candidate)) return candidate;
+      if (!takenByFlow && !(await files.exists(candidate))) return candidate;
     }
     return path.join(projectPath, `${stem}-${randomBytes(3).toString('hex')}.md`);
   }
@@ -419,7 +412,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
       return busy;
     },
 
-    create(input: CreateFlowInput): FlowRecord {
+    async create(input: CreateFlowInput): Promise<FlowRecord> {
       load();
       const task = input.task.trim();
       if (!task) throw new AppError('Say what the writer should write.', { code: 'TASK_REQUIRED', statusCode: 400 });
@@ -446,7 +439,8 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
         steps: [],
         findings: [],
         changes: [],
-        documentPath: uniqueDocumentPath(input.project.path, title),
+        documentPath: await uniqueDocumentPath(input.project.path, title),
+        documentSeenAt: null,
         createdAt,
         updatedAt: createdAt,
         endedAt: null,
@@ -454,7 +448,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
       };
       addRoundSteps(flow, 1, true);
       flows.set(flow.id, flow);
-      saveArtifact(flow, 'task.md', `# ${title}\n\n${task}\n\nDocument: ${flow.documentPath}\n`);
+      void saveArtifact(flow, 'task.md', `# ${title}\n\n${task}\n\nDocument: ${flow.documentPath}\n`);
       touch(flow);
       advance(flow);
       return flow;

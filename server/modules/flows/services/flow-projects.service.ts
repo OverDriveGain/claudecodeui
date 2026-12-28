@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
 
+import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
 import type { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import { getRemoteAgentCwd, isAgentHostedHere, listRemoteAgents } from '@/services/rc.service.js';
 import { currentLinuxUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
@@ -48,14 +48,10 @@ const PROVIDER_BY_PREFIX: Record<string, string> = {
 
 const projectId = (absolutePath: string): string => createHash('sha1').update(absolutePath).digest('hex').slice(0, 12);
 
-function knowledgeFacts(projectPath: string): FlowProject['knowledge'] {
+async function knowledgeFacts(projectPath: string): Promise<FlowProject['knowledge']> {
   const file = path.join(projectPath, KNOWLEDGE_FILE);
-  try {
-    const stat = fs.statSync(file);
-    return { path: file, exists: stat.isFile(), updatedAt: stat.mtime.toISOString() };
-  } catch {
-    return { path: file, exists: false, updatedAt: null };
-  }
+  const exists = await flowFiles.exists(file);
+  return { path: file, exists, updatedAt: exists ? flowFiles.modifiedAt(file) : null };
 }
 
 /**
@@ -142,7 +138,7 @@ export function createFlowProjectsService(
           name: name || defaultProjectName(projectPath),
           path: projectPath,
           added,
-          knowledge: knowledgeFacts(projectPath),
+          knowledge: { path: path.join(projectPath, KNOWLEDGE_FILE), exists: false, updatedAt: null },
           agents: [],
         };
         byPath.set(projectPath, project);
@@ -162,6 +158,9 @@ export function createFlowProjectsService(
     const named = new Set(store.loadAddedProjects()
       .filter((added) => added.name && String(added.userId ?? '') === String(userId ?? ''))
       .map((added) => added.path));
+    await Promise.all([...byPath.values()].map(async (project) => {
+      project.knowledge = await knowledgeFacts(project.path);
+    }));
     makeNamesUnique([...byPath.values()], named);
     return [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -186,13 +185,7 @@ export function createFlowProjectsService(
         throw new AppError('Give the full path of the folder, starting with / or ~.', { code: 'PATH_NOT_FOUND', statusCode: 400 });
       }
       const absolute = path.resolve(expanded);
-      let stat: fs.Stats | null = null;
-      try {
-        stat = fs.statSync(absolute);
-      } catch {
-        stat = null;
-      }
-      if (!stat || !stat.isDirectory()) {
+      if (!(await flowFiles.isDirectory(absolute))) {
         throw new AppError(`There is no folder ${absolute} on this host.`, { code: 'PATH_NOT_FOUND', statusCode: 404 });
       }
       const linuxUser = currentLinuxUser();
@@ -218,13 +211,8 @@ export function createFlowProjectsService(
 
     async readKnowledge(userId: string | number | null, id: string) {
       const project = await get(userId, id);
-      let text = '';
-      try {
-        text = fs.readFileSync(project.knowledge.path, 'utf8');
-      } catch {
-        text = '';
-      }
-      return { text, ...knowledgeFacts(project.path) };
+      const text = (await flowFiles.read(project.knowledge.path)) ?? '';
+      return { text, ...(await knowledgeFacts(project.path)) };
     },
 
     async writeKnowledge(userId: string | number | null, id: string, rawText: unknown) {
@@ -236,11 +224,11 @@ export function createFlowProjectsService(
       }
       const project = await get(userId, id);
       try {
-        fs.writeFileSync(project.knowledge.path, rawText);
+        await flowFiles.write(project.knowledge.path, rawText);
       } catch (error) {
         throw new AppError(`PROJECT.md could not be saved in ${project.path}: ${(error as Error).message}`, { code: 'KNOWLEDGE_NOT_WRITABLE', statusCode: 500 });
       }
-      return { text: rawText, ...knowledgeFacts(project.path) };
+      return { text: rawText, ...(await knowledgeFacts(project.path)) };
     },
   };
 }

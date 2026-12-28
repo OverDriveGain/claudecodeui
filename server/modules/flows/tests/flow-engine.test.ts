@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
+import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
 import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import { parseFindings, parseFixReport, slugify, titleFromTask } from '@/modules/flows/services/flow-text.service.js';
@@ -54,10 +55,10 @@ function drivers(): FlowDrivers {
 }
 
 function makeEngine() {
-  return createFlowEngine(drivers(), createFlowStore(path.join(root, 'store')));
+  return createFlowEngine(drivers(), createFlowStore(path.join(root, 'store')), flowFiles);
 }
 
-function start(engine: ReturnType<typeof makeEngine>, reviewers: FlowParticipant[], writer: FlowParticipant = agent('writer')): FlowRecord {
+function start(engine: ReturnType<typeof makeEngine>, reviewers: FlowParticipant[], writer: FlowParticipant = agent('writer')): Promise<FlowRecord> {
   return engine.create({
     project: { id: 'p1', path: projectPath, name: 'Demo' },
     title: 'Pairing requirements',
@@ -98,7 +99,7 @@ afterEach(() => {
 
 test('a flow runs write → reviews in parallel → fix → stops for approval', async () => {
   const engine = makeEngine();
-  const flow = start(engine, [fresh('codex'), agent('outsider', false)]);
+  const flow = await start(engine, [fresh('codex'), agent('outsider', false)]);
   await tick();
 
   assert.equal(flow.documentPath, path.join(projectPath, 'pairing-requirements.md'));
@@ -156,7 +157,7 @@ test('a flow runs write → reviews in parallel → fix → stops for approval',
 
 test('another round reviews the revised document with the note and the earlier outcome', async () => {
   const engine = makeEngine();
-  const flow = start(engine, [agent('rev')]);
+  const flow = await start(engine, [agent('rev')]);
   await tick();
   await answer('writer', ok('DRAFT WRITTEN'), () => fs.writeFileSync(flow.documentPath, 'v1'));
   await answer('rev', ok('FINDINGS\n- Missing failure case.\nEND'));
@@ -181,7 +182,7 @@ test('another round reviews the revised document with the note and the earlier o
 
 test('a participant that cannot go on turns the step into "needs you" instead of hanging', async () => {
   const engine = makeEngine();
-  const flow = start(engine, [agent('rev')]);
+  const flow = await start(engine, [agent('rev')]);
   await tick();
 
   // A permission prompt: needs you with the session, and it clears by itself.
@@ -218,7 +219,7 @@ test('a participant that cannot go on turns the step into "needs you" instead of
 
 test('stop ends the flow, stops running turns, releases fresh sessions and ignores late answers', async () => {
   const engine = makeEngine();
-  const flow = start(engine, [fresh('claude')], fresh('codex'));
+  const flow = await start(engine, [fresh('claude')], fresh('codex'));
   await tick();
   await tick();
   const late = turns[0];
@@ -237,7 +238,7 @@ test('stop ends the flow, stops running turns, releases fresh sessions and ignor
 
 test('after a server restart a step that was mid-turn waits for a retry; nothing is re-sent on its own', async () => {
   const first = makeEngine();
-  const flow = start(first, [agent('rev')]);
+  const flow = await start(first, [agent('rev')]);
   await tick();
   assert.equal(turns.length, 1);
   turns = [];

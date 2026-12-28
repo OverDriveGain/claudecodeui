@@ -1403,6 +1403,8 @@ export type FlowRecord = {
   findings: FlowFinding[];
   changes: string[];
   documentPath: string;
+  /** When the server last saw the document change; null while it has not been written. */
+  documentSeenAt: string | null;
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;

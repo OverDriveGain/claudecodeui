@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { flowDrivers, listFreshProviders, setFlowBroadcaster } from '@/modules/flows/services/flow-drivers.service.js';
 import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
+import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
 import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import type { FlowParticipant, FlowRecord } from '@/shared/types.js';
@@ -16,7 +16,7 @@ import { AppError } from '@/shared/utils.js';
  */
 
 const store = createFlowStore();
-const engine = createFlowEngine(flowDrivers, store);
+const engine = createFlowEngine(flowDrivers, store, flowFiles);
 const projects = createFlowProjectsService(store);
 
 setFlowBroadcaster((flow) => engine.toWire(flow, false));
@@ -135,7 +135,7 @@ export const flowsService = {
       seen.set(reviewer.name, count);
       if (count > 1) reviewer.name = `${reviewer.name} ${count}`;
     }
-    const flow = engine.create({
+    const flow = await engine.create({
       project: { id: project.id, path: project.path, name: project.name },
       title: typeof body.title === 'string' ? body.title.slice(0, 120) : null,
       task: task.slice(0, 20_000),
@@ -154,19 +154,17 @@ export const flowsService = {
     engine.toWire(engine.retry(id, userId, typeof stepId === 'string' && stepId ? stepId : null), true),
   remove: (userId: string | number | null, id: string) => engine.remove(id, userId),
 
-  readDocument(userId: string | number | null, id: string) {
+  async readDocument(userId: string | number | null, id: string) {
     const flow = engine.get(id, userId);
-    let text = '';
-    let updatedAt: string | null = null;
-    let exists = false;
-    try {
-      text = fs.readFileSync(flow.documentPath, 'utf8');
-      updatedAt = fs.statSync(flow.documentPath).mtime.toISOString();
-      exists = true;
-    } catch { /* not written yet */ }
-    return { path: flow.documentPath, name: path.basename(flow.documentPath), text, exists, updatedAt };
+    const text = await flowFiles.read(flow.documentPath);
+    return {
+      path: flow.documentPath,
+      name: path.basename(flow.documentPath),
+      text: text ?? '',
+      exists: text !== null,
+      updatedAt: flowFiles.modifiedAt(flow.documentPath) ?? flow.documentSeenAt,
+    };
   },
-
 };
 
 /** Used by the server entrypoint once at start, after the live-agent channels are wired: settles flows that were mid-step. */
