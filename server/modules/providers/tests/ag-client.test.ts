@@ -86,6 +86,22 @@ test('ids: ags_<agent>_<session> maps to the ACP session id and back', () => {
   assert.equal(ag.parseAgId('ags_noagent'), null);
 });
 
+test('rows: a thought and the reply of one step share the agent\'s message id but not the row id', () => {
+  const rows: Json[] = [];
+  ag.applyAgUpdate(rows, { sessionUpdate: 'agent_thought_chunk', messageId: 'step-11', content: { type: 'text', text: 'Waiting.' } });
+  ag.applyAgUpdate(rows, { sessionUpdate: 'agent_message_chunk', messageId: 'step-11', content: { type: 'text', text: 'Got ' } });
+  ag.applyAgUpdate(rows, { sessionUpdate: 'agent_message_chunk', messageId: 'step-11', content: { type: 'text', text: 'it.' } });
+  ag.applyAgUpdate(rows, { sessionUpdate: 'agent_message_chunk', messageId: 'step-13', content: { type: 'text', text: '\n\nDone.' } });
+  assert.deepEqual(rows.map((r) => [r.t, r.id, r.text]), [
+    ['thought', 'step-11-thought', 'Waiting.'],
+    ['assistant', 'step-11', 'Got it.'],
+    ['assistant', 'step-13', '\n\nDone.'],
+  ]);
+  const frames = ag.normalizeAgRows(rows, 'ags_a_b');
+  assert.equal(new Set(frames.map((f: Json) => f.id)).size, 3);
+  assert.equal(frames[2].content, 'Done.', 'the blank lines a reply starts with after a tool call are dropped');
+});
+
 test('registration: 0600, carries the launch mode; the roster opens a conversation for an agent that has none', async () => {
   const reg = JSON.parse(fs.readFileSync(path.join(registry, 'my_agent.json'), 'utf8'));
   assert.equal(fs.statSync(path.join(registry, 'my_agent.json')).mode & 0o777, 0o600);

@@ -10,6 +10,7 @@ All notable changes to CloudCLI UI will be documented in this file.
   - The end of a turn is reported by the broker, so a turn that finishes while the server restarts is still closed and its reply is kept.
   - Model and thinking level are read from the agent and switched per conversation; the agent's context-token count shows in the agents list and the composer; the agent's plan shows as the task list.
   - The permission mode (default, accept-edits, auto, plan) is a launch setting of the agent, as for Kimi and Vibe.
+  - A message sent while a turn is running goes to the agent as steering for that turn; the turn ends once.
 - A finished tool call of an Antigravity agent carries its result in the frame, so the web chat shows it as done instead of "Running".
 
 ## [1.37.55] — MyMu (2026-12-28)

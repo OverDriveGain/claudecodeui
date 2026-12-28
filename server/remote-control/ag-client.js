@@ -480,7 +480,10 @@ export function applyAgUpdate(rows, update) {
       return { row: last, delta };
     }
     if (last) last.done = true;
-    const row = { t: role, id: mid || crypto.randomUUID(), ...(mid ? { mid } : {}), text: delta, at: stamp() };
+    // The agent numbers its steps, and a thought and the reply of one step share
+    // that id: the row id adds the role so the two never collide in a client.
+    const rowId = !mid ? crypto.randomUUID() : (role === 'assistant' ? mid : `${mid}-${role}`);
+    const row = { t: role, id: rowId, ...(mid ? { mid } : {}), text: delta, at: stamp() };
     rows.push(row);
     return { row, delta, isNew: true };
   }
@@ -523,7 +526,8 @@ export function translateAgRow(row, sessionId) {
     case 'user':
       return row.text?.trim() ? [createNormalizedMessage({ ...base, kind: 'text', role: 'user', content: row.text })] : [];
     case 'assistant':
-      return row.text?.trim() ? [createNormalizedMessage({ ...base, kind: 'text', role: 'assistant', content: row.text })] : [];
+      // A reply that continues after a tool call starts with blank lines.
+      return row.text?.trim() ? [createNormalizedMessage({ ...base, kind: 'text', role: 'assistant', content: row.text.replace(/^\s*\n/, '') })] : [];
     case 'thought':
       return row.text?.trim() ? [createNormalizedMessage({ ...base, kind: 'thinking', content: row.text })] : [];
     case 'tool': {
