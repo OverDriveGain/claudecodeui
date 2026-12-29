@@ -285,3 +285,31 @@ export function titleFromTask(task: string): string {
   const title = words.join(' ').replace(/[,"'“”]+$/g, '');
   return title ? title.charAt(0).toUpperCase() + title.slice(1) : 'New flow';
 }
+
+/**
+ * Used by the flow drivers: the sentence inside a program's error. Codex wraps
+ * the service's answer as JSON text, sometimes more than once; a program that
+ * did not start leaves its warnings in front of the one line that matters.
+ */
+export function plainError(raw: unknown): string {
+  if (typeof raw === 'string' && /exited with code \d+/.test(raw)) {
+    const reasons = [...raw.matchAll(/^(?:.*exited with code \d+: *)?error: *(.+)$/gim)];
+    if (reasons.length > 0) return plainError(reasons[reasons.length - 1][1]);
+  }
+  let value: unknown = raw;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (typeof value === 'string') {
+      const text: string = value.trim();
+      const start = text.indexOf('{');
+      if (start < 0) return text;
+      try { value = JSON.parse(text.slice(start)); } catch { return text; }
+      continue;
+    }
+    const record = value as { error?: unknown; message?: unknown } | null;
+    if (!record || typeof record !== 'object') break;
+    const next = record.error ?? record.message;
+    if (next === undefined) break;
+    value = next;
+  }
+  return typeof raw === 'string' ? raw.trim() : '';
+}

@@ -27,24 +27,23 @@ setFlowBroadcaster((flow) => engine.toWire(flow, false));
 
 type OwnerContext = FlowRecord['owner'];
 
+// Claude's `best` means Fable or Opus: with either one blocked it would be a way around the block.
+const isBlockedPick = (model: string, deny: string[]): boolean => isModelBlocked(model, deny)
+  || (model === 'best' && (isModelBlocked('fable', deny) || isModelBlocked('opus', deny)));
+
 /**
  * The fresh types for one user, without the models that user's block-list
  * hides — the same per-user rule the chat applies, so a flow is not a way
  * around it. A fresh session is then only accepted with a model of this list.
  */
-// Entries whose own default model is blocked for the asking user and was replaced by an allowed one.
-const replacedDefaults = new WeakSet<object>();
-
 async function freshProvidersFor(userId: string | number | null) {
   const deny = effectiveModelDeny(userId == null ? null : userDb.getUserById(Number(userId)));
   const providers = await listFreshProviders();
   if (deny.length === 0) return providers;
   return providers.map((entry) => {
-    const models = entry.models.filter((model) => !isModelBlocked(model.value, deny));
-    const defaultBlocked = entry.defaultModel ? isModelBlocked(entry.defaultModel, deny) : false;
-    const scoped = { ...entry, models, defaultModel: defaultBlocked ? (models[0]?.value ?? null) : entry.defaultModel };
-    if (defaultBlocked) replacedDefaults.add(scoped);
-    return scoped;
+    const models = entry.models.filter((model) => !isBlockedPick(model.value, deny));
+    const defaultBlocked = entry.defaultModel ? isBlockedPick(entry.defaultModel, deny) : false;
+    return { ...entry, models, defaultModel: defaultBlocked ? (models[0]?.value ?? null) : entry.defaultModel };
   });
 }
 
@@ -98,12 +97,13 @@ async function resolveParticipant(
     if (!entry || !entry.available) {
       throw new AppError(entry?.reason || `A fresh ${provider || 'session'} cannot be started on this host.`, { code: 'PROVIDER_NOT_AVAILABLE', statusCode: 409 });
     }
-    // Without a pick the type runs on its own default — unless that default is blocked for this user; then the replacement is named.
-    const model = typeof input.model === 'string' && input.model.trim()
-      ? input.model.trim()
-      : (replacedDefaults.has(entry) ? entry.defaultModel : null);
-    if (model && entry.models.length > 0 && !entry.models.some((candidate) => candidate.value === model)) {
-      throw new AppError(`${entry.label} has no model "${model}" on this host.`, { code: 'MODEL_NOT_AVAILABLE', statusCode: 400 });
+    // Without a pick the session runs on the default the client was shown; without a list, on the program's own.
+    const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : entry.defaultModel || null;
+    if (model && !entry.models.some((candidate) => candidate.value === model)) {
+      throw new AppError(entry.models.length > 0
+        ? `${entry.label} has no model "${model}" for your account on this server.`
+        : `The models of ${entry.label} could not be read, so "${model}" cannot be chosen now. Start without choosing a model.`,
+      { code: 'MODEL_NOT_AVAILABLE', statusCode: 400 });
     }
     const tenant = currentLinuxUser();
     if (tenant && tenant !== SERVICE_USER && !isPathOwnedByLinuxUser(project.path, tenant)) {

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 
 import { mappedForeignUsers, resolvePathAsUser, SERVICE_USER, spawnAsUser } from '@/services/user-fs.js';
+import { CLAUDE_CATALOG, readModels } from '@/modules/flows/services/flow-models.service.js';
+import { plainError } from '@/modules/flows/services/flow-text.service.js';
 import type {
   FlowFreshProvider,
   FlowParticipant,
@@ -111,24 +113,28 @@ export async function listTenantFreshProviders(user: string): Promise<FlowFreshP
     }));
   }
   const found = await probe(user);
-  const entry = (provider: string, label: string, available: boolean, reason: string | null, models: string[] = []): FlowFreshProvider => ({
+  const entry = (provider: string, label: string, available: boolean, reason: string | null, catalog?: Pick<FlowFreshProvider, 'models' | 'defaultModel'>): FlowFreshProvider => ({
     provider,
     label,
     available,
     ...(reason ? { reason } : {}),
-    models: models.map((value) => ({ value, label: value })),
-    defaultModel: null,
+    models: (available && catalog?.models) || [],
+    defaultModel: (available && catalog?.defaultModel) || null,
   });
+  const codexModels = found.codex && found.codexSignedIn
+    ? await readModels('codex', user, found.codex, (argv, env) => spawnAsUser(user, `/home/${user}`, argv, env))
+    : undefined;
   return [
     entry('claude', 'Claude Code', Boolean(found.claude && found.claudeSignedIn),
       !found.claude ? `Claude Code is not installed for ${user} on this server.`
         : !found.claudeSignedIn ? `Claude Code is not signed in for ${user} on this server.` : null,
-      ['sonnet', 'opus', 'haiku']),
+      CLAUDE_CATALOG),
     entry('codex', 'Codex', Boolean(found.codex && found.codexSignedIn),
       !found.codex ? `Codex is not installed for ${user} on this server.`
-        : !found.codexSignedIn ? `Codex is not signed in for ${user} on this server.` : null),
+        : !found.codexSignedIn ? `Codex is not signed in for ${user} on this server.` : null,
+      codexModels),
     entry('opencode', 'OpenCode', false, 'A fresh OpenCode session cannot be started for your account on this server yet.'),
-    entry('antigravity', 'Antigravity', false, 'Antigravity is not installed for your account on this server.'),
+    entry('antigravity', 'Antigravity', false, 'Fresh Antigravity sessions are not switched on for your account on this server yet.'),
     entry('kimi', 'Kimi Code', false, 'A fresh Kimi Code session cannot be started by the server yet. Pick an existing Kimi Code agent instead.'),
     entry('vibe', 'Mistral Vibe', false, 'A fresh Mistral Vibe session cannot be started by the server yet. Pick an existing Mistral Vibe agent instead.'),
   ];
@@ -298,7 +304,7 @@ export async function runTenantTurn(
       if (signal && !failure) {
         resolve({ ok: false, text, needs: { kind: 'error', message: 'The turn was stopped before it finished.' } });
       } else if (failure || !finished) {
-        const message = failure || stderrTail.trim() || `The program ended with code ${code} and no result.`;
+        const message = plainError(failure) || stderrTail.trim() || `The program ended with code ${code} and no result.`;
         resolve({ ok: false, text, needs: { kind: limitOrError(message), message: message.slice(0, 500) } });
       } else {
         resolve({ ok: true, text, finalText: texts.filter((entry) => entry.trim()).at(-1) ?? text, needs: null });

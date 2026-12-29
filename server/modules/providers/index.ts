@@ -20,6 +20,9 @@ export { createRemoteSendProgress } from './services/remote-send-progress.servic
 // agentHandoverService: used by server/routes/remote-files.js to authorize delivered-file reads (SendUserFile + agent-named paths).
 export { agentHandoverService } from './services/agent-handover.service.js';
 
+// resolveCodexProgram: used by the flows module to ask the Codex that runs local sessions which models it offers.
+export { resolveCodexProgram } from './list/codex/codex-program.js';
+
 // sessionsService: used by the flows module to create the project session of a fresh flow participant and resolve its provider id.
 export { sessionsService } from './services/sessions.service.js';
 // providerAuthService: used by the flows module to say which session types can be started fresh on this host.

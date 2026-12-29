@@ -6,9 +6,10 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
 import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
+import { parseAntigravityModels, parseCodexModels, parseOpencodeModels } from '@/modules/flows/services/flow-models.service.js';
 import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
-import { parseFindings, parseFixReport, slugify, titleFromTask } from '@/modules/flows/services/flow-text.service.js';
+import { parseFindings, parseFixReport, plainError, slugify, titleFromTask } from '@/modules/flows/services/flow-text.service.js';
 import type { FlowDrivers, FlowParticipant, FlowRecord, FlowTurnHooks, FlowTurnOutcome } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -384,4 +385,32 @@ test('project names are readable and unique: a hidden home-base folder takes its
     ['site (2)', '/q/site'],
   ]);
   assert.equal(new Set(projects.map((project) => project.id)).size, 5);
+});
+
+test('model lists are read from each program\'s own answer', () => {
+  assert.deepEqual(parseCodexModels([
+    '{"id":1,"result":{}}',
+    '{"id":2,"result":{"data":[{"model":"a","displayName":"A"},{"model":"b","displayName":"B","isDefault":true},{"model":"c","hidden":true}]}}',
+  ].join('\n')), { models: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], defaultModel: 'b' });
+  assert.equal(parseCodexModels('{"id":2,"error":{"message":"no"}}'), null);
+
+  const entry = (id: string, cost: number, released: string, status = 'active') =>
+    `${id}\n${JSON.stringify({ name: id.toUpperCase(), status, release_date: released, cost: { output: cost } }, null, 2)}\n`;
+  const open = parseOpencodeModels(entry('x/free', 0, '2026-12-01') + entry('x/strong', 5, '2026-08-01') + entry('x/old', 9, '2024-01-01', 'deprecated') + entry('x/older-free', 0, '2026-01-01'));
+  assert.deepEqual(open.models.map((model) => model.value), ['x/strong', 'x/free', 'x/older-free']);
+  assert.equal(open.defaultModel, 'x/strong');
+
+  assert.deepEqual(parseAntigravityModels('Fetching available models...\nneon-high\tNeon (High)\nneon-low\tNeon (Low)\npro-max\tPro Max\n'), {
+    models: [{ value: 'neon', label: 'Neon' }, { value: 'pro-max', label: 'Pro Max' }], defaultModel: 'neon',
+  });
+});
+
+test('a program error is shown as the sentence inside it', () => {
+  const inner = JSON.stringify({ type: 'error', status: 400, error: { type: 'invalid_request_error', message: "The 'x' model is not supported." } });
+  assert.equal(plainError(inner), "The 'x' model is not supported.");
+  assert.equal(plainError(`unexpected status 400: ${inner}`), "The 'x' model is not supported.");
+  assert.equal(plainError('Usage limit reached.'), 'Usage limit reached.');
+  assert.equal(plainError('odd { text'), 'odd { text');
+  assert.equal(plainError('Codex Exec exited with code 1: WARNING: proceeding {x}\nError: this setting is gone\n'), 'this setting is gone');
+  assert.equal(plainError('Codex Exec exited with code 1: Reading prompt'), 'Codex Exec exited with code 1: Reading prompt');
 });

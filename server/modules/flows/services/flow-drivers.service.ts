@@ -11,11 +11,14 @@ import {
   stopTenantTurn,
   tenantOf,
 } from '@/modules/flows/services/flow-tenant.service.js';
+import { CLAUDE_CATALOG, readModels, startLocalProgram } from '@/modules/flows/services/flow-models.service.js';
+import { plainError } from '@/modules/flows/services/flow-text.service.js';
 import { notifyFlowAttention } from '@/modules/notifications/index.js';
 import {
   providerAuthService,
   providerModelsService,
   providerRuntimeService,
+  resolveCodexProgram,
   sessionsService,
 } from '@/modules/providers/index.js';
 import { chatRunRegistry, connectedClients, WS_OPEN_STATE } from '@/modules/websocket/index.js';
@@ -144,7 +147,7 @@ function createTurnReader(hooks: FlowTurnHooks, settle: (outcome: FlowTurnOutcom
       } else if (kind === 'stream_delta' && typeof frame.content === 'string') {
         deltas += frame.content;
       } else if (kind === 'error' && typeof frame.content === 'string') {
-        lastError = frame.content;
+        lastError = plainError(frame.content) || lastError;
       } else if (kind === 'complete') {
         const text = texts.length > 0 ? texts.join('\n\n') : deltas;
         if (frame.aborted) {
@@ -236,8 +239,9 @@ function runLocalTurn(flow: FlowRecord, participant: FlowParticipant, role: 'wri
       cwd: flow.projectPath,
       projectPath: flow.projectPath,
       // The writer may edit files of the project folder without asking; a
-      // reviewer runs in the type's default mode and has to ask before a change.
-      permissionMode: role === 'writer' ? 'acceptEdits' : 'default',
+      // reviewer runs in the type's default mode and has to ask before a change —
+      // Codex cannot ask here, so its reviewer gets a read-only sandbox.
+      permissionMode: role === 'writer' ? 'acceptEdits' : provider === 'codex' ? 'readOnly' : 'default',
       ...(participant.model ? { model: participant.model } : {}),
       attachments: [],
       images: [],
@@ -417,31 +421,15 @@ export async function listFreshProviders(): Promise<FlowFreshProvider[]> {
     } catch {
       reason = `${label} could not be checked on this host.`;
     }
-    let models: FlowFreshProvider['models'] = [];
-    let defaultModel: string | null = null;
-    try {
-      const catalog = await providerModelsService.getProviderModels(provider);
-      models = catalog.OPTIONS.map((option) => ({ value: option.value, label: option.label }));
-      defaultModel = catalog.DEFAULT || null;
-    } catch { /* a type without a catalogue is offered with its own default */ }
-    providers.push({ provider, label, available, ...(reason ? { reason } : {}), models, defaultModel });
+    const catalog = !available ? { models: [], defaultModel: null }
+      : provider === 'claude' ? CLAUDE_CATALOG
+        : await readModels(provider, SERVICE_USER, provider === 'codex' ? await resolveCodexProgram() : provider, startLocalProgram);
+    providers.push({ provider, label, available, ...(reason ? { reason } : {}), ...catalog });
   }
 
-  // Antigravity: a broker per session. Its model list only exists inside a
-  // session, so it is borrowed from an Antigravity agent already in the roster.
+  // Antigravity: a broker per session, for the owner of the server only.
   const restricted = Boolean(currentAgentAllow()?.length);
   const agInstalled = Boolean(agBinary()) && fs.existsSync(agBrokerScript());
-  let agModels: FlowFreshProvider['models'] = [];
-  if (agInstalled && !restricted) {
-    const agents = await listRemoteAgents().catch(() => []);
-    const existing = agents.find((agent) => agent.id.startsWith('ags_') && !agent.id.endsWith('_none'));
-    if (existing) {
-      try {
-        const catalog = await providerModelsService.getSessionProviderModels('antigravity' as LLMProvider, existing.id);
-        agModels = catalog.OPTIONS.map((option) => ({ value: option.value, label: option.label }));
-      } catch { /* offered without a model choice */ }
-    }
-  }
   providers.push({
     provider: 'antigravity',
     label: 'Antigravity',
@@ -449,8 +437,7 @@ export async function listFreshProviders(): Promise<FlowFreshProvider[]> {
     ...(agInstalled
       ? (restricted ? { reason: 'A fresh Antigravity session can only be started by the owner of this server.' } : {})
       : { reason: 'Antigravity is not installed on this host.' }),
-    models: agModels,
-    defaultModel: null,
+    ...(agInstalled && !restricted ? await readModels('antigravity', SERVICE_USER, agBinary(), startLocalProgram) : { models: [], defaultModel: null }),
   });
   for (const [provider, label] of [['kimi', 'Kimi Code'], ['vibe', 'Mistral Vibe']] as const) {
     providers.push({

@@ -2,6 +2,17 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.60] — MyMu (2026-12-29)
+
+### Changed
+- **Flows: real model lists.** Each fresh type offers the models the account can really run, asked from the program itself as that Linux user, with the strongest one preselected. Without a pick the session runs on that default. A model the account does not have is refused at the start, by name.
+- **Fresh Codex flow sessions, and Codex chats that accept edits or bypass permissions, run on the newest installed Codex**, not the one shipped with MyMu. OpenAI offers current models only to current versions. Chats in the default permission mode stay on the shipped version, because current Codex dropped their approval setting.
+- A fresh Codex reviewer runs in a read-only sandbox.
+
+### Fixed
+- A fresh Codex reviewer started from the web failed because a fixed default model was sent that the account does not have.
+- When a Codex turn fails, the real reason is shown instead of the program's startup warnings.
+
 ## [1.37.58] — MyMu (2026-12-29)
 
 ### Added

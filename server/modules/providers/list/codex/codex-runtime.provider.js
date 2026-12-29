@@ -20,6 +20,7 @@ import {
   buildCodexInputItems,
   normalizeImageDescriptors
 } from '@/shared/image-attachments.js';
+import { resolveCodexProgram } from '@/modules/providers/list/codex/codex-program.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
 import { createCompleteMessage, createNormalizedMessage } from '@/shared/utils.js';
 
@@ -193,11 +194,16 @@ function transformCodexEvent(event) {
 
 /**
  * Map permission mode to Codex SDK options
- * @param {string} permissionMode - 'default', 'acceptEdits', or 'bypassPermissions'
+ * @param {string} permissionMode - 'default', 'acceptEdits', 'bypassPermissions', or 'readOnly' (flow reviewers: nothing can be changed)
  * @returns {object} - { sandboxMode, approvalPolicy }
  */
 function mapPermissionModeToCodexOptions(permissionMode) {
   switch (permissionMode) {
+    case 'readOnly':
+      return {
+        sandboxMode: 'read-only',
+        approvalPolicy: 'never'
+      };
     case 'acceptEdits':
       return {
         sandboxMode: 'workspace-write',
@@ -264,7 +270,11 @@ export async function queryCodex(command, options = {}, ws, context) {
   const sessionKey = () => sessionId || capturedSessionId || null;
 
   try {
-    codex = new Codex();
+    // Current Codex versions refuse to start with the 'untrusted' policy, and
+    // what replaced it lets more commands run unasked. A default-mode session
+    // therefore stays on the program shipped with the SDK.
+    const program = approvalPolicy === 'untrusted' ? null : await resolveCodexProgram();
+    codex = new Codex(program ? { codexPathOverride: program } : {});
 
     const threadOptions = {
       workingDirectory,
@@ -409,7 +419,9 @@ export async function queryCodex(command, options = {}, ws, context) {
         ? 'Codex CLI is not configured. Please set up authentication first.'
         : error.message;
 
-      sendMessage(ws, createNormalizedMessage({ kind: 'error', content: errorContent, sessionId: capturedSessionId || sessionId || null, provider: 'codex' }));
+      // The turn already reported why it failed; what follows is only the
+      // program's exit code with its startup warnings.
+      if (!terminalFailure) sendMessage(ws, createNormalizedMessage({ kind: 'error', content: errorContent, sessionId: capturedSessionId || sessionId || null, provider: 'codex' }));
       sendMessage(ws, createCompleteMessage({
         provider: 'codex',
         sessionId: capturedSessionId || sessionId || null,

@@ -38,6 +38,7 @@ function ModelSelect({
         onChange={(event) => onChange(event.target.value)}
         className="h-8 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground sm:max-w-xs"
       >
+        {value === '' ? <option value="">Its own default</option> : null}
         {option.models.map((model) => (
           <option key={model.value} value={model.value}>
             {model.label || model.value}
@@ -108,7 +109,7 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
 
   const ownAgents = allAgents.filter((agent) => agent.projectId === projectId);
   const modelFor = (models: Record<string, string>, option: FlowProviderOption) =>
-    models[option.provider] ?? option.defaultModel ?? option.models?.[0]?.value ?? '';
+    models[option.provider] ?? option.defaultModel ?? '';
 
   const pickWriter = (key: string) => {
     setWriter(key);
