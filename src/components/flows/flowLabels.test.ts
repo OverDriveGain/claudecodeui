@@ -33,6 +33,7 @@ test('flow list texts', () => {
 test('polling: fast while busy, slow while waiting for approval, off once ended', () => {
   assert.equal(pollDelay('running'), 3000);
   assert.equal(pollDelay('needs_you'), 3000);
+  assert.equal(pollDelay('doing_next'), 3000);
   assert.equal(pollDelay('awaiting_approval'), 10000);
   assert.equal(pollDelay('approved'), null);
   assert.equal(pollDelay('stopped'), null);

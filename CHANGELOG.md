@@ -2,6 +2,11 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.58] — MyMu (2026-12-29)
+
+### Added
+- **Flows: what happens after the approval.** A flow can say what the writer does once you approve ("Make the video from this plan"), set when the flow is started or changed at the approval. The writer does it in the same conversation as one more step; the flow then ends as approved and carries the writer's closing reply, with a push when it is done. Stop and Retry work as for the other steps.
+
 ## [1.37.57] — MyMu (2026-12-28)
 
 ### Flows (MyMu)

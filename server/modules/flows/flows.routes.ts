@@ -82,7 +82,7 @@ router.get('/:id/document', asyncHandler(async (req: Request, res: Response) => 
 }));
 
 router.post('/:id/approve', asyncHandler(async (req: Request, res: Response) => {
-  res.json(createApiSuccessResponse(flowsService.approve(userIdOf(req), param(req, 'id'))));
+  res.json(createApiSuccessResponse(flowsService.approve(userIdOf(req), param(req, 'id'), bodyOf(req).afterApproval)));
 }));
 
 router.post('/:id/round', asyncHandler(async (req: Request, res: Response) => {

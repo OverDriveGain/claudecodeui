@@ -121,6 +121,25 @@ export function buildApprovedPrompt(documentPath: string): string {
   return `The person approved the document ${documentPath} as it is now. This version is final; do not change it further. No reply is needed beyond "ok".`;
 }
 
+/** Used by the flow engine for the step after the approval; `again` marks a retry, so finished work is not repeated. */
+export function buildNextPrompt(documentPath: string, afterApproval: string, again: boolean): string {
+  return [
+    `The document ${documentPath} is approved and final; do not change it. Now do this: ${afterApproval}`,
+    ...(again ? ['', 'You were asked this before and the turn did not finish. Check what is already done and go on from there; do not repeat finished work.'] : []),
+    '',
+    'Finish the work within this turn: do not end it while something you started is still running. End with a short reply that says what you made and where it is; the person reads that reply as the result.',
+  ].join('\n');
+}
+
+/** Used by the flow engine to title the step after the approval. */
+export function nextStepTitle(afterApproval: string): string {
+  const text = afterApproval.replace(/\s+/g, ' ').trim();
+  if (text.length <= 60) return `Then: ${text}`;
+  const cut = text.slice(0, 60);
+  const space = cut.lastIndexOf(' ');
+  return `Then: ${(space > 30 ? cut.slice(0, space) : cut).replace(/[\s,;:.–-]+$/, '')}…`;
+}
+
 /** Used by the flow engine to ask a participant again for the block its last reply lacked. */
 export function buildResultReminder(role: 'write' | 'review' | 'fix', documentPath: string): string {
   if (role === 'write') {

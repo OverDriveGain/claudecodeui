@@ -176,7 +176,8 @@ function buildNotificationPayload(event) {
     'agent.notification': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'You have a new notification',
     'push.enabled': 'Push notifications are now enabled!',
     'flow.needs_you': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'A flow needs you',
-    'flow.ready': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'A flow is ready for your approval'
+    'flow.ready': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'A flow is ready for your approval',
+    'flow.done': normalizedEvent.meta?.message ? String(normalizedEvent.meta.message) : 'A flow is done'
   };
   const providerLabel = PROVIDER_LABELS[normalizedEvent.provider] || 'Assistant';
   const sessionName = resolveSessionName(normalizedEvent);
@@ -520,10 +521,11 @@ function notifyNeedsInput({ userId, provider, sessionId = null, projectId = null
 
 /**
  * A flow waits on the person: a step needs them (`needs_you`, with the session
- * to open) or the result is ready for approval (`ready`). Web push, desktop and
+ * to open), the result is ready for approval (`ready`), or the step after the
+ * approval has finished (`done`). Web push, desktop and
  * both mobile channels; the alert carries `flowId` so a client can open the flow.
  *
- * @param {{ userId: string | number | null, flowId: string, projectId?: string | null, title: string, message: string, kind: 'needs_you' | 'ready', sessionId?: string | null }} input
+ * @param {{ userId: string | number | null, flowId: string, projectId?: string | null, title: string, message: string, kind: 'needs_you' | 'ready' | 'done', sessionId?: string | null }} input
  */
 function notifyFlowAttention({ userId, flowId, projectId = null, title, message, kind, sessionId = null }) {
   notifyUserIfEnabled({
@@ -532,10 +534,10 @@ function notifyFlowAttention({ userId, flowId, projectId = null, title, message,
       provider: 'system',
       sessionId,
       kind: 'action_required',
-      code: kind === 'ready' ? 'flow.ready' : 'flow.needs_you',
+      code: `flow.${kind}`,
       meta: { message, sessionName: title, flowId, projectId },
-      severity: 'warning',
-      requiresUserAction: true,
+      severity: kind === 'done' ? 'info' : 'warning',
+      requiresUserAction: kind !== 'done',
       dedupeKey: `flow:${flowId}:${kind}:${sessionId || 'none'}:${message}`
     })
   });

@@ -153,7 +153,7 @@ function createTurnReader(hooks: FlowTurnHooks, settle: (outcome: FlowTurnOutcom
           const message = lastError || 'The turn ended with an error.';
           finish({ ok: false, text, needs: { kind: /usage limit|rate limit|quota/i.test(message) ? 'limit' : 'error', message: message.slice(0, 500) } });
         } else {
-          finish({ ok: true, text, needs: null });
+          finish({ ok: true, text, finalText: texts.filter((entry) => entry.trim()).at(-1) ?? text, needs: null });
         }
       }
     },

@@ -301,7 +301,7 @@ export async function runTenantTurn(
         const message = failure || stderrTail.trim() || `The program ended with code ${code} and no result.`;
         resolve({ ok: false, text, needs: { kind: limitOrError(message), message: message.slice(0, 500) } });
       } else {
-        resolve({ ok: true, text, needs: null });
+        resolve({ ok: true, text, finalText: texts.filter((entry) => entry.trim()).at(-1) ?? text, needs: null });
       }
     });
     child.stdin?.end(prompt);

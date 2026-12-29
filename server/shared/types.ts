@@ -1357,7 +1357,7 @@ export type FlowStepState = 'waiting' | 'working' | 'done' | 'needs_you' | 'fail
  */
 export type FlowStep = {
   id: string;
-  role: 'write' | 'review' | 'fix' | 'approve';
+  role: 'write' | 'review' | 'fix' | 'approve' | 'next';
   round: number;
   title: string;
   who: string;
@@ -1381,7 +1381,7 @@ export type FlowFinding = {
 };
 
 /** Lifecycle of a flow. `approved`, `stopped` and `failed` are final. */
-export type FlowState = 'running' | 'needs_you' | 'awaiting_approval' | 'approved' | 'stopped' | 'failed';
+export type FlowState = 'running' | 'needs_you' | 'awaiting_approval' | 'doing_next' | 'approved' | 'stopped' | 'failed';
 
 /**
  * A flow as stored on disk. `owner` carries the creating user's id and the
@@ -1397,6 +1397,10 @@ export type FlowRecord = {
   state: FlowState;
   round: number;
   roundNote: string | null;
+  /** What the writer does once the person approved; null = nothing. Absent on flows stored before it existed. */
+  afterApproval?: string | null;
+  /** The writer's final reply to the after-approval step, once it is done. */
+  nextResult?: string | null;
   writer: FlowParticipant;
   reviewers: FlowParticipant[];
   steps: FlowStep[];
@@ -1424,6 +1428,8 @@ export type FlowRecord = {
 export type FlowTurnOutcome = {
   ok: boolean;
   text: string;
+  /** Only the last message of the turn, when the turn had several. */
+  finalText?: string;
   needs: FlowStepNeeds | null;
 };
 
@@ -1457,6 +1463,6 @@ export type FlowDrivers = {
   closeFresh(flow: FlowRecord, participant: FlowParticipant): Promise<void>;
   runTurn(flow: FlowRecord, participant: FlowParticipant, role: 'writer' | 'reviewer', prompt: string, hooks: FlowTurnHooks): Promise<FlowTurnOutcome>;
   abortTurn(flow: FlowRecord, participant: FlowParticipant): Promise<void>;
-  notify(flow: FlowRecord, kind: 'needs_you' | 'ready', message: string, sessionId: string | null): void;
+  notify(flow: FlowRecord, kind: 'needs_you' | 'ready' | 'done', message: string, sessionId: string | null): void;
   broadcast(flow: FlowRecord): void;
 };

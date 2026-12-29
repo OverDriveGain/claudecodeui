@@ -47,6 +47,23 @@ async function freshProvidersFor(userId: string | number | null) {
     return scoped;
   });
 }
+
+const AFTER_APPROVAL_MAX = 4000;
+
+/** The after-approval text of a request: undefined when it was not sent, null when it is empty ("do nothing"). */
+function readAfterApproval(raw: unknown): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw new AppError('What happens after approval must be a text.', { code: 'AFTER_APPROVAL_INVALID', statusCode: 400 });
+  }
+  const text = raw.trim();
+  if (text.length > AFTER_APPROVAL_MAX) {
+    throw new AppError(`What happens after approval can be at most ${AFTER_APPROVAL_MAX} characters.`, { code: 'AFTER_APPROVAL_TOO_LONG', statusCode: 400 });
+  }
+  return text || null;
+}
+
 type ParticipantInput = { kind?: unknown; sessionId?: unknown; provider?: unknown; model?: unknown };
 
 const isInside = (folder: string, candidate: string): boolean =>
@@ -146,6 +163,7 @@ export const flowsService = {
     const task = typeof body.task === 'string' ? body.task : '';
     if (!task.trim()) throw new AppError('Say what the writer should write.', { code: 'TASK_REQUIRED', statusCode: 400 });
     if (!body.writer) throw new AppError('Pick a writer.', { code: 'WRITER_REQUIRED', statusCode: 400 });
+    const afterApproval = readAfterApproval(body.afterApproval) ?? null;
     const reviewerInputs = Array.isArray(body.reviewers) ? body.reviewers : [];
     if (reviewerInputs.length === 0) throw new AppError('Pick at least one reviewer.', { code: 'REVIEWER_REQUIRED', statusCode: 400 });
 
@@ -171,6 +189,7 @@ export const flowsService = {
       project: { id: project.id, path: project.path, name: project.name },
       title: typeof body.title === 'string' ? body.title.slice(0, 120) : null,
       task: task.slice(0, 20_000),
+      afterApproval,
       writer,
       reviewers,
       owner,
@@ -178,7 +197,8 @@ export const flowsService = {
     return engine.toWire(flow, true);
   },
 
-  approve: (userId: string | number | null, id: string) => engine.toWire(engine.approve(id, userId), true),
+  approve: (userId: string | number | null, id: string, afterApproval: unknown) =>
+    engine.toWire(engine.approve(id, userId, readAfterApproval(afterApproval)), true),
   anotherRound: (userId: string | number | null, id: string, note: unknown) =>
     engine.toWire(engine.anotherRound(id, userId, typeof note === 'string' ? note : null), true),
   stop: async (userId: string | number | null, id: string) => engine.toWire(await engine.stop(id, userId), true),

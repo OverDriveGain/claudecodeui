@@ -35,6 +35,8 @@ export default function FlowScreen({ flowId, onBack, onOpenSession }: Props) {
   const [view, setView] = useState<'auto' | 'steps' | 'result'>('auto');
   const [note, setNote] = useState('');
   const [askRound, setAskRound] = useState(false);
+  // null = untouched: the text the flow was started with.
+  const [afterEdit, setAfterEdit] = useState<string | null>(null);
   const [doc, setDoc] = useState<FlowDocument | null>(null);
   const [docOpen, setDocOpen] = useState(false);
   const [docError, setDocError] = useState('');
@@ -64,6 +66,7 @@ export default function FlowScreen({ flowId, onBack, onOpenSession }: Props) {
     stateRef.current = undefined;
     setFlow(null);
     setView('auto');
+    setAfterEdit(null);
     void tick();
     return () => {
       cancelled = true;
@@ -121,8 +124,10 @@ export default function FlowScreen({ flowId, onBack, onOpenSession }: Props) {
     );
   }
 
-  const ready = flow.state === 'awaiting_approval' || flow.state === 'approved';
-  const showResult = view === 'result' || (view === 'auto' && ready);
+  const nextStep = flow.steps.find((step) => step.role === 'next');
+  const ready = flow.state === 'awaiting_approval' || flow.state === 'approved' || Boolean(nextStep);
+  const showResult = view === 'result' || (view === 'auto' && (flow.state === 'awaiting_approval' || flow.state === 'approved'));
+  const afterApproval = afterEdit ?? flow.afterApproval ?? '';
   const ended = isFlowEnded(flow.state);
   const findings = latestFindings(flow.findings);
   const canRetryAll = flow.steps.some((step) => step.state === 'needs_you' || step.state === 'failed');
@@ -210,8 +215,24 @@ export default function FlowScreen({ flowId, onBack, onOpenSession }: Props) {
       ) : (
         <>
           <p className="mt-1 text-sm font-medium text-amber-600 dark:text-amber-400">
-            {flow.state === 'approved' ? 'Approved' : 'Ready for your approval'}
+            {flow.state === 'approved' || nextStep ? 'Approved' : 'Ready for your approval'}
           </p>
+
+          {nextStep ? (
+            <>
+              <SectionTitle>{nextStep.title}</SectionTitle>
+              <div className="rounded-xl border border-border bg-card px-4 py-3">
+                <p className="whitespace-pre-wrap break-words text-sm text-foreground">
+                  {nextStep.state === 'done'
+                    ? flow.nextResult || 'The writer finished without a closing message.'
+                    : flow.state === 'stopped'
+                      ? 'Stopped before it was finished.'
+                      : nextStep.needs?.message || 'The writer is working on this.'}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">{nextStep.who}</p>
+              </div>
+            </>
+          ) : null}
 
           <SectionTitle>
             {findings.length} {findings.length === 1 ? 'finding' : 'findings'}, merged into one list
@@ -264,7 +285,7 @@ export default function FlowScreen({ flowId, onBack, onOpenSession }: Props) {
           <ErrorNote message={actionError} className="mt-3" />
           {flow.state === 'approved' ? (
             <p className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
-              Approved. The writer was told this version is final, and the fresh reviewer sessions were closed.
+              {runNote(flow)}
             </p>
           ) : flow.state === 'awaiting_approval' ? (
             <>
@@ -299,14 +320,32 @@ export default function FlowScreen({ flowId, onBack, onOpenSession }: Props) {
                   </div>
                 </div>
               ) : (
-                <div className="mt-4 flex flex-wrap gap-2">
+                <>
+                <SectionTitle hint="The writer does this right after you approve. Leave it empty to only approve.">
+                  After approval (optional)
+                </SectionTitle>
+                <textarea
+                  aria-label="After approval (optional)"
+                  value={afterApproval}
+                  onChange={(event) => setAfterEdit(event.target.value)}
+                  rows={2}
+                  maxLength={4000}
+                  placeholder="e.g. Make the video from this plan"
+                  className="w-full resize-y rounded-md border border-input bg-background p-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                />
+                <div className="mt-3 flex flex-wrap gap-2">
                   <Button variant="outline" disabled={Boolean(busy)} onClick={() => setAskRound(true)}>
                     Another round
                   </Button>
-                  <Button disabled={Boolean(busy)} onClick={() => void act('approve', () => flowsApi.approve(flow.id))}>
+                  <Button disabled={Boolean(busy)} onClick={() => void act('approve', async () => {
+                    const next = await flowsApi.approve(flow.id, afterApproval);
+                    setView('auto');
+                    return next;
+                  })}>
                     {busy === 'approve' ? 'Approving…' : 'Approve'}
                   </Button>
                 </div>
+                </>
               )}
             </>
           ) : null}

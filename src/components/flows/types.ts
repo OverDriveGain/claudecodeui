@@ -42,7 +42,7 @@ export type FlowNeeds = { kind: string; message: string };
 
 export type FlowStep = {
   id: string;
-  role: 'write' | 'review' | 'fix' | 'approve';
+  role: 'write' | 'review' | 'fix' | 'approve' | 'next';
   round: number;
   title: string;
   who: string;
@@ -54,7 +54,7 @@ export type FlowStep = {
   needs?: FlowNeeds | null;
 };
 
-export type FlowState = 'running' | 'needs_you' | 'awaiting_approval' | 'approved' | 'stopped' | 'failed';
+export type FlowState = 'running' | 'needs_you' | 'awaiting_approval' | 'doing_next' | 'approved' | 'stopped' | 'failed';
 
 export type FlowFinding = {
   id: string;
@@ -74,6 +74,10 @@ export type FlowSummary = {
   title: string;
   state: FlowState;
   round: number;
+  /** What the writer does after the approval; null = nothing. */
+  afterApproval?: string | null;
+  /** The writer's reply once that step is done. */
+  nextResult?: string | null;
   writer: FlowParticipant;
   reviewers: FlowParticipant[];
   document?: FlowDocumentRef | null;

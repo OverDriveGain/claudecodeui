@@ -55,6 +55,8 @@ export function flowStatus(flow: Pick<FlowSummary, 'state' | 'round'>): { label:
       return { label: 'Stopped', tone: 'waiting' };
     case 'awaiting_approval':
       return { label: 'Waiting for your approval', tone: 'attention' };
+    case 'doing_next':
+      return { label: 'Approved · writer continues', tone: 'working' };
     case 'needs_you':
       return { label: 'Needs you', tone: 'attention' };
     case 'failed':
@@ -69,13 +71,18 @@ export const flowMeta = (flow: Pick<FlowSummary, 'writer' | 'reviewers'>): strin
   `${flow.writer?.name || 'writer'} writes · ${plural(flow.reviewers?.length ?? 0, 'reviewer')}`;
 
 /** The line under the title on the Running screen. */
-export function runNote(flow: Pick<Flow, 'state' | 'round' | 'needsYou'>): string {
+export function runNote(flow: Pick<Flow, 'state' | 'round' | 'needsYou'> & Partial<Pick<Flow, 'steps' | 'nextResult'>>): string {
+  const hasNext = Boolean(flow.steps?.some((step) => step.role === 'next'));
   switch (flow.state) {
+    case 'doing_next':
+      return 'Approved. The writer now does what you asked for after the approval; you get a notification when it is done.';
     case 'stopped':
+      if (hasNext) return 'Stopped after your approval. The approved document stays; the step after it was not finished.';
       return 'Stopped. Nothing was changed after this point.';
     case 'awaiting_approval':
       return 'The writer has fixed the draft. It needs your approval.';
     case 'approved':
+      if (hasNext) return 'Approved, and the writer has finished what you asked for after it.';
       return 'Approved. The writer was told this version is final, and the fresh reviewer sessions were closed.';
     case 'needs_you':
       return flow.needsYou?.message
@@ -89,7 +96,7 @@ export function runNote(flow: Pick<Flow, 'state' | 'round' | 'needsYou'>): strin
 }
 
 /** True while the flow can still change by itself (fast polling). */
-export const isFlowBusy = (state: FlowState | undefined): boolean => state === 'running' || state === 'needs_you' || state === 'failed';
+export const isFlowBusy = (state: FlowState | undefined): boolean => state === 'running' || state === 'doing_next' || state === 'needs_you' || state === 'failed';
 
 /** True once nothing further will happen. */
 export const isFlowEnded = (state: FlowState | undefined): boolean => state === 'approved' || state === 'stopped';

@@ -58,6 +58,7 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
   const [reviewerModels, setReviewerModels] = useState<Record<string, string>>({});
   const [title, setTitle] = useState('');
   const [task, setTask] = useState('');
+  const [afterApproval, setAfterApproval] = useState('');
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState('');
 
@@ -149,6 +150,7 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
         projectId,
         ...(title.trim() ? { title: title.trim() } : {}),
         task: task.trim(),
+        ...(afterApproval.trim() ? { afterApproval: afterApproval.trim() } : {}),
         writer: writerInput,
         reviewers: reviewerInputs,
       });
@@ -304,6 +306,18 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
         rows={5}
         className="w-full resize-y rounded-md border border-input bg-background p-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         placeholder="Write the requirements for …"
+      />
+      <SectionTitle hint="Once you approve, the writer does this in the same conversation. You can still change it then.">
+        After approval (optional)
+      </SectionTitle>
+      <textarea
+        aria-label="After approval (optional)"
+        value={afterApproval}
+        onChange={(event) => setAfterApproval(event.target.value)}
+        rows={2}
+        maxLength={4000}
+        className="w-full resize-y rounded-md border border-input bg-background p-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        placeholder="e.g. Make the video from this plan"
       />
       <ErrorNote message={startError} className="mt-3" />
       <div className="mt-4 flex flex-wrap items-center gap-3 pb-6">

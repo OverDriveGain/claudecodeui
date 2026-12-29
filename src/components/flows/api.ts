@@ -57,12 +57,15 @@ export const flowsApi = {
     projectId: string;
     title?: string;
     task: string;
+    afterApproval?: string;
     writer: FlowParticipantInput;
     reviewers: FlowParticipantInput[];
   }) => call<Flow>('/api/flows', 'POST', input),
   get: (id: string) => call<Flow>(`/api/flows/${enc(id)}`),
   document: (id: string) => call<FlowDocument>(`/api/flows/${enc(id)}/document`),
-  approve: (id: string) => call<Flow>(`/api/flows/${enc(id)}/approve`, 'POST', {}),
+  /** `afterApproval` replaces the flow's own text; '' = nothing happens after the approval. */
+  approve: (id: string, afterApproval: string) =>
+    call<Flow>(`/api/flows/${enc(id)}/approve`, 'POST', { afterApproval: afterApproval.trim() }),
   round: (id: string, note?: string) =>
     call<Flow>(`/api/flows/${enc(id)}/round`, 'POST', note?.trim() ? { note: note.trim() } : {}),
   stop: (id: string) => call<Flow>(`/api/flows/${enc(id)}/stop`, 'POST', {}),

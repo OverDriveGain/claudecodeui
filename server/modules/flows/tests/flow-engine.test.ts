@@ -217,6 +217,88 @@ test('a participant that cannot go on turns the step into "needs you" instead of
   assert.throws(() => engine.approve(flow.id, 1), (error: unknown) => error instanceof AppError && error.code === 'FLOW_NOT_AWAITING_APPROVAL');
 });
 
+test('after approval the writer does the next step in its own session; the flow ends when that is done', async () => {
+  const engine = makeEngine();
+  const flow = await engine.create({
+    project: { id: 'p1', path: projectPath, name: 'Demo' }, title: 'Video plan', task: 'Write the plan.',
+    afterApproval: 'Make the video', writer: fresh('claude'), reviewers: [fresh('codex')], owner,
+  });
+  await tick();
+  await tick();
+  await answer('new claude session', ok('DRAFT WRITTEN'), () => fs.writeFileSync(flow.documentPath, 'v1'));
+  await answer('new codex session', ok('FINDINGS\n- none\nEND'));
+  assert.equal(flow.state, 'awaiting_approval');
+  const session = flow.writer.sessionId;
+
+  // The text can be replaced at the approval.
+  engine.approve(flow.id, 1, 'Make the video from this plan and keep it under one minute, with captions in English');
+  assert.equal(flow.state, 'doing_next');
+  assert.equal(flow.endedAt, null);
+  const step = flow.steps.at(-1);
+  assert.equal(step?.role, 'next');
+  assert.equal(step?.title, 'Then: Make the video from this plan and keep it under one minute…');
+  await tick();
+  assert.deepEqual(closed, ['new codex session'], 'the writer stays open');
+  assert.equal(turns[0].participant.sessionId, session);
+  assert.equal(turns[0].role, 'writer');
+  assert.match(turns[0].prompt, /is approved and final.*Now do this: Make the video from this plan/);
+
+  await answer('new claude session', { ok: false, text: '', needs: { kind: 'limit', message: 'Usage limit reached.' } });
+  assert.equal(flow.state, 'needs_you');
+  engine.retry(flow.id, 1, null);
+  assert.equal(flow.state, 'doing_next');
+  await tick();
+  assert.match(turns[0].prompt, /do not repeat finished work/);
+  await answer('new claude session', { ok: true, text: 'Working.\n\nVideo is in out.mp4', finalText: 'Video is in out.mp4', needs: null });
+  assert.equal(flow.state, 'approved');
+  assert.ok(flow.endedAt);
+  const wire = engine.toWire(flow, false) as Record<string, unknown>;
+  assert.equal(wire.nextResult, 'Video is in out.mp4');
+  assert.equal(notices.at(-1)?.kind, 'done');
+  assert.deepEqual(closed, ['new codex session', 'new claude session']);
+});
+
+test('the step after approval can be cleared at approval, stopped, and survives a restart as a retry', async () => {
+  const run = async (engine: ReturnType<typeof makeEngine>) => {
+    const flow = await engine.create({
+      project: { id: 'p1', path: projectPath, name: 'Demo' }, title: null, task: 'Write the plan.',
+      afterApproval: 'Make the video', writer: agent('writer'), reviewers: [agent('rev')], owner,
+    });
+    await tick();
+    await answer('writer', ok('DRAFT WRITTEN'), () => fs.writeFileSync(flow.documentPath, 'v1'));
+    await answer('rev', ok('FINDINGS\n- none\nEND'));
+    return flow;
+  };
+  const engine = makeEngine();
+  const cleared = await run(engine);
+  engine.approve(cleared.id, 1, null);
+  assert.equal(cleared.state, 'approved');
+  assert.equal(cleared.steps.some((step) => step.role === 'next'), false);
+  turns = [];
+
+  const stopped = await run(engine);
+  engine.approve(stopped.id, 1);
+  await tick();
+  await engine.stop(stopped.id, 1);
+  assert.equal(stopped.state, 'stopped');
+  assert.deepEqual(aborted, ['writer']);
+  turns = [];
+
+  const interrupted = await run(engine);
+  engine.approve(interrupted.id, 1);
+  await tick();
+  turns = [];
+  const second = makeEngine();
+  second.resumeAfterRestart();
+  const restored = second.get(interrupted.id, 1);
+  assert.equal(restored.state, 'needs_you');
+  assert.equal(turns.length, 0);
+  second.retry(restored.id, 1, null);
+  await tick();
+  assert.equal(restored.state, 'doing_next');
+  assert.match(turns[0].prompt, /Now do this: Make the video/);
+});
+
 test('stop ends the flow, stops running turns, releases fresh sessions and ignores late answers', async () => {
   const engine = makeEngine();
   const flow = await start(engine, [fresh('claude')], fresh('codex'));

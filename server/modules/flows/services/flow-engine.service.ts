@@ -4,9 +4,11 @@ import path from 'node:path';
 import {
   buildApprovedPrompt,
   buildFixPrompt,
+  buildNextPrompt,
   buildResultReminder,
   buildReviewPrompt,
   buildWritePrompt,
+  nextStepTitle,
   parseFindings,
   parseFixReport,
   slugify,
@@ -31,6 +33,8 @@ import { AppError } from '@/shared/utils.js';
  * A flow is: the writer writes a draft into a file of the project folder, all
  * reviewers review it at once, the writer merges the findings and fixes the
  * document, then the flow stops for the person (approve / another round / stop).
+ * A flow may also say what the writer does after the approval; that is one more
+ * writer turn (`next`), and the flow has ended only when it is done.
  *
  * `advance` looks only at the stored step states and starts whatever may run
  * next, so the same function drives a new flow, a step that just ended, a retry
@@ -47,11 +51,13 @@ const STEP_TITLES = {
   approve: 'You approve',
 } as const;
 const MAX_REVIEWERS = 6;
+const NEXT_RESULT_MAX = 4000;
 
 type CreateFlowInput = {
   project: { id: string; path: string; name: string };
   title: string | null;
   task: string;
+  afterApproval?: string | null;
   writer: FlowParticipant;
   reviewers: FlowParticipant[];
   owner: FlowRecord['owner'];
@@ -75,6 +81,8 @@ function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
     title: flow.title,
     state: flow.state,
     round: flow.round,
+    afterApproval: flow.afterApproval ?? null,
+    nextResult: flow.nextResult ?? null,
     writer: person(flow.writer),
     reviewers: flow.reviewers.map(person),
     document: {
@@ -125,7 +133,8 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
     flow.updatedAt = nowIso();
     if (!ENDED.has(flow.state) && flow.state !== 'awaiting_approval') {
       const blocked = flow.steps.some((step) => step.role !== 'approve' && (step.state === 'needs_you' || step.state === 'failed'));
-      flow.state = blocked ? 'needs_you' : 'running';
+      const approved = flow.steps.some((step) => step.role === 'next');
+      flow.state = blocked ? 'needs_you' : approved ? 'doing_next' : 'running';
     }
     try {
       store.saveFlow(flow);
@@ -163,6 +172,9 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
   }
 
   async function buildPrompt(flow: FlowRecord, step: FlowStep): Promise<string> {
+    if (step.role === 'next') {
+      return buildNextPrompt(flow.documentPath, flow.afterApproval ?? '', (attempts.get(key(flow, step)) ?? 1) > 1);
+    }
     if (reminders.delete(key(flow, step)) && step.role !== 'approve') {
       return buildResultReminder(step.role, flow.documentPath);
     }
@@ -197,6 +209,22 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
     const participant = participantOf(flow, step);
     if (outcome.needs) {
       setNeeds(flow, step, outcome.needs);
+      return;
+    }
+    if (step.role === 'next') {
+      const reply = (outcome.finalText ?? outcome.text).trim();
+      flow.nextResult = reply ? reply.slice(0, NEXT_RESULT_MAX) : null;
+      step.state = 'done';
+      step.needs = null;
+      step.endedAt = nowIso();
+      flow.state = 'approved';
+      flow.endedAt = step.endedAt;
+      touch(flow);
+      try {
+        drivers.notify(flow, 'done', `${flow.title}: ${participant.name} has finished what you asked for after the approval.`, null);
+      } catch { /* a push must never break the flow */ }
+      await saveArtifact(flow, 'after-approval.md', outcome.text);
+      await closeFresh(flow, [flow.writer]);
       return;
     }
     const done = (note: string | null) => {
@@ -306,6 +334,11 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
 
   function advance(flow: FlowRecord): void {
     if (ENDED.has(flow.state) || flow.state === 'awaiting_approval') return;
+    const next = flow.steps.find((step) => step.role === 'next');
+    if (next) {
+      if (next.state === 'waiting') startStep(flow, next);
+      return;
+    }
     const steps = flow.steps.filter((step) => step.round === flow.round);
     const write = flow.steps.find((step) => step.role === 'write');
     if (write && write.state !== 'done') {
@@ -346,7 +379,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
 
   function addRoundSteps(flow: FlowRecord, round: number, withWrite: boolean): void {
     let next = flow.steps.length;
-    const add = (role: FlowStep['role'], participant: number, who: string) => {
+    const add = (role: keyof typeof STEP_TITLES, participant: number, who: string) => {
       next += 1;
       flow.steps.push({
         id: `s${next}`, role, round, title: STEP_TITLES[role], who, participant,
@@ -379,8 +412,8 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
     return flow;
   }
 
-  async function closeAll(flow: FlowRecord): Promise<void> {
-    for (const participant of [flow.writer, ...flow.reviewers]) {
+  async function closeFresh(flow: FlowRecord, participants: FlowParticipant[] = [flow.writer, ...flow.reviewers]): Promise<void> {
+    for (const participant of participants) {
       if (participant.kind !== 'fresh') continue;
       try {
         await drivers.closeFresh(flow, participant);
@@ -435,6 +468,8 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
         projectName: input.project.name,
         title,
         task,
+        afterApproval: input.afterApproval ?? null,
+        nextResult: null,
         state: 'running',
         round: 1,
         roundNote: null,
@@ -458,7 +493,8 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
       return flow;
     },
 
-    approve(id: string, userId: string | number | null): FlowRecord {
+    /** `afterApproval`: undefined keeps the flow's own text, null means nothing happens after the approval. */
+    approve(id: string, userId: string | number | null, afterApproval?: string | null): FlowRecord {
       const flow = require(id, userId);
       if (flow.state !== 'awaiting_approval') {
         throw new AppError('This flow is not waiting for your approval.', { code: 'FLOW_NOT_AWAITING_APPROVAL', statusCode: 409 });
@@ -469,6 +505,19 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
         approve.endedAt = nowIso();
         approve.note = 'Approved';
       }
+      if (afterApproval !== undefined) flow.afterApproval = afterApproval;
+      if (flow.afterApproval) {
+        flow.steps.push({
+          id: `s${flow.steps.length + 1}`, role: 'next', round: flow.round, title: nextStepTitle(flow.afterApproval),
+          who: flow.writer.name, participant: -1, state: 'waiting', sessionId: flow.writer.sessionId,
+          startedAt: null, endedAt: null, note: null, needs: null,
+        });
+        flow.state = 'doing_next';
+        advance(flow);
+        // The reviewers are done; the writer's session stays open for the next step.
+        void closeFresh(flow, flow.reviewers);
+        return flow;
+      }
       flow.state = 'approved';
       flow.endedAt = nowIso();
       touch(flow);
@@ -478,7 +527,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
         try {
           await drivers.runTurn(flow, flow.writer, 'writer', buildApprovedPrompt(flow.documentPath), { onNeeds: () => {}, onCleared: () => {} });
         } catch { /* the approval stands whether or not the writer heard it */ }
-        await closeAll(flow);
+        await closeFresh(flow);
       })();
       return flow;
     },
@@ -522,7 +571,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
           await drivers.abortTurn(flow, participantOf(flow, step));
         } catch { /* stopping is best effort per participant */ }
       }
-      await closeAll(flow);
+      await closeFresh(flow);
       return flow;
     },
 
