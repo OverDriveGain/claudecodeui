@@ -2,6 +2,14 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.62] — MyMu (2026-12-29)
+
+### Added
+- **Flows: fresh Antigravity sessions for accounts with their own Linux user.** On a server shared by several Linux users, Antigravity is offered as writer and reviewer when that user has it installed and signed in; it runs as that user. A reviewer cannot change files or run commands.
+
+### Fixed
+- Antigravity was always reported as "not installed for your account" on such a server, also where it was. The reasons now say what is missing: not installed, not signed in, no Linux user for the account, or the server may not start programs as that user.
+
 ## [1.37.61] — MyMu (2026-12-29)
 
 ### Changed

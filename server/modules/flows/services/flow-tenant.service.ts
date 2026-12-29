@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 
 import { mappedForeignUsers, resolvePathAsUser, SERVICE_USER, spawnAsUser } from '@/services/user-fs.js';
 import { CLAUDE_CATALOG, readModels } from '@/modules/flows/services/flow-models.service.js';
+import type { StartProgram } from '@/modules/flows/services/flow-models.service.js';
 import { plainError } from '@/modules/flows/services/flow-text.service.js';
 import type {
   FlowFreshProvider,
@@ -19,7 +20,7 @@ import { AppError } from '@/shared/utils.js';
  * On a host that serves several users from one service, a fresh session must
  * run as the account's own Linux user: in that user's folder, on that user's
  * sign-ins and subscription. The server's in-process runtimes would run as the
- * service user, so here the real `claude` / `codex` program is started as the
+ * service user, so here the real `claude` / `codex` / `agy` program is started as the
  * tenant, headless, one process per turn, and its JSON output is read.
  *
  * Safety rules, all enforced here:
@@ -33,7 +34,17 @@ import { AppError } from '@/shared/utils.js';
 
 const PROBE_TTL_MS = 60_000;
 const NO_ACTIVITY_MS = 20 * 60 * 1000;
-const TENANT_ID = /^tenant:(claude|codex):(.+)$/;
+// `agy` keeps its sign-in in a file only when it believes it runs over SSH;
+// otherwise it asks the desktop keyring, which a headless user does not have.
+const AGY_ENV = { SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 22' };
+const TENANT_ID = /^tenant:(claude|codex|antigravity):(.+)$/;
+
+/**
+ * Session-only settings of an Antigravity reviewer. Headless, `agy` writes files
+ * without asking in its default mode, so a reviewer gets every way to change
+ * something denied (`write_file` covers all of its edit tools, also in subagents).
+ */
+const ANTIGRAVITY_READ_ONLY = JSON.stringify({ permissions: { deny: ['write_file(*)', 'edit_file(*)', 'command(*)', 'mcp(*)'] } });
 
 type TenantProbe = {
   claude: string | null;
@@ -41,6 +52,9 @@ type TenantProbe = {
   claudeSignedIn: boolean;
   codex: string | null;
   codexSignedIn: boolean;
+  opencode: string | null;
+  antigravity: string | null;
+  antigravitySignedIn: boolean;
 };
 
 // Fixed text, no interpolation. A login shell, so the user's own PATH applies.
@@ -52,6 +66,10 @@ x=$(command -v codex 2>/dev/null); [ -z "$x" ] && [ -x "$HOME/.npm-global/bin/co
 if [ -f "$HOME/.claude-accounts/shared/.credentials.json" ]; then echo "claude_cfg=$HOME/.claude-accounts/shared"; echo "claude_cred=1";
 elif [ -f "$HOME/.claude/.credentials.json" ]; then echo "claude_cfg="; echo "claude_cred=1"; else echo "claude_cfg="; echo "claude_cred=0"; fi
 [ -f "$HOME/.codex/auth.json" ] && echo "codex_auth=1" || echo "codex_auth=0"
+o=$(command -v opencode 2>/dev/null); [ -z "$o" ] && [ -x "$HOME/.opencode/bin/opencode" ] && o="$HOME/.opencode/bin/opencode"; echo "opencode=$o"
+g=$(command -v agy 2>/dev/null); [ -z "$g" ] && [ -x "$HOME/.local/bin/agy" ] && g="$HOME/.local/bin/agy"; echo "agy=$g"
+[ -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified" ] && echo "agy_auth=1" || echo "agy_auth=0"
+echo "probe=done"
 `;
 
 const probes = new Map<string, { at: number; probe: TenantProbe }>();
@@ -84,7 +102,8 @@ function collect(child: ChildProcess, input: string | null): Promise<{ code: num
   });
 }
 
-async function probe(user: string): Promise<TenantProbe> {
+/** What the user has installed and signed in; null when nothing could be started as that user at all. */
+async function probe(user: string): Promise<TenantProbe | null> {
   const cached = probes.get(user);
   if (cached && Date.now() - cached.at < PROBE_TTL_MS) return cached.probe;
   const result = await collect(spawnAsUser(user, `/home/${user}`, ['bash', '-lc', PROBE_SCRIPT]), null);
@@ -95,9 +114,16 @@ async function probe(user: string): Promise<TenantProbe> {
     claudeSignedIn: value('claude_cred') === '1',
     codex: value('codex') || null,
     codexSignedIn: value('codex_auth') === '1',
+    opencode: value('opencode') || null,
+    antigravity: value('agy') || null,
+    antigravitySignedIn: value('agy_auth') === '1',
   };
-  // A failed probe (sudo refused, user gone) is not cached: it reads as "nothing available" and is asked again.
-  if (result.code === 0) probes.set(user, { at: Date.now(), probe: found });
+  // A failed probe (sudo refused, user gone) says nothing about what is installed; it is not cached and asked again.
+  if (result.code !== 0 || value('probe') !== 'done') {
+    console.warn('[flows] could not check fresh sessions as another user', { user, code: result.code, error: result.err.trim().slice(-300) });
+    return null;
+  }
+  probes.set(user, { at: Date.now(), probe: found });
   return found;
 }
 
@@ -106,13 +132,15 @@ async function probe(user: string): Promise<TenantProbe> {
  * reason when it cannot. Consumer: flow drivers (`GET /api/flows/providers`).
  */
 export async function listTenantFreshProviders(user: string): Promise<FlowFreshProvider[]> {
+  const allOff = (reason: string): FlowFreshProvider[] => ([
+    ['claude', 'Claude Code'], ['codex', 'Codex'], ['opencode', 'OpenCode'],
+    ['antigravity', 'Antigravity'], ['kimi', 'Kimi Code'], ['vibe', 'Mistral Vibe'],
+  ].map(([provider, label]) => ({ provider, label, available: false, reason, models: [], defaultModel: null })));
   if (!mappedForeignUsers().includes(user)) {
-    const reason = `Fresh sessions cannot be started for ${user} on this server.`;
-    return ['claude', 'codex', 'opencode', 'antigravity', 'kimi', 'vibe'].map((provider) => ({
-      provider, label: provider, available: false, reason, models: [], defaultModel: null,
-    }));
+    return allOff(`Your account has no Linux user on this server (there is no "${user}"), so no fresh session can be started for it.`);
   }
   const found = await probe(user);
+  if (!found) return allOff(`This server could not start anything as the Linux user ${user}, so fresh sessions are off for your account.`);
   const entry = (provider: string, label: string, available: boolean, reason: string | null, catalog?: Pick<FlowFreshProvider, 'models' | 'defaultModel'>): FlowFreshProvider => ({
     provider,
     label,
@@ -121,9 +149,11 @@ export async function listTenantFreshProviders(user: string): Promise<FlowFreshP
     models: (available && catalog?.models) || [],
     defaultModel: (available && catalog?.defaultModel) || null,
   });
-  const codexModels = found.codex && found.codexSignedIn
-    ? await readModels('codex', user, found.codex, (argv, env) => spawnAsUser(user, `/home/${user}`, argv, env))
-    : undefined;
+  const start: StartProgram = (argv, env) => spawnAsUser(user, `/home/${user}`, argv, env);
+  const [codexModels, antigravityModels] = await Promise.all([
+    readModels('codex', user, found.codexSignedIn ? found.codex : null, start),
+    readModels('antigravity', user, found.antigravitySignedIn ? found.antigravity : null, (argv) => start(argv, AGY_ENV)),
+  ]);
   return [
     entry('claude', 'Claude Code', Boolean(found.claude && found.claudeSignedIn),
       !found.claude ? `Claude Code is not installed for ${user} on this server.`
@@ -133,8 +163,13 @@ export async function listTenantFreshProviders(user: string): Promise<FlowFreshP
       !found.codex ? `Codex is not installed for ${user} on this server.`
         : !found.codexSignedIn ? `Codex is not signed in for ${user} on this server.` : null,
       codexModels),
-    entry('opencode', 'OpenCode', false, 'A fresh OpenCode session cannot be started for your account on this server yet.'),
-    entry('antigravity', 'Antigravity', false, 'Fresh Antigravity sessions are not switched on for your account on this server yet.'),
+    entry('opencode', 'OpenCode', false, found.opencode
+      ? 'A fresh OpenCode session cannot be started for your account by the server yet. Pick an existing OpenCode agent instead.'
+      : `OpenCode is not installed for ${user} on this server.`),
+    entry('antigravity', 'Antigravity', Boolean(found.antigravity && found.antigravitySignedIn),
+      !found.antigravity ? `Antigravity is not installed for ${user} on this server.`
+        : !found.antigravitySignedIn ? `Antigravity is not signed in for ${user} on this server.` : null,
+      antigravityModels),
     entry('kimi', 'Kimi Code', false, 'A fresh Kimi Code session cannot be started by the server yet. Pick an existing Kimi Code agent instead.'),
     entry('vibe', 'Mistral Vibe', false, 'A fresh Mistral Vibe session cannot be started by the server yet. Pick an existing Mistral Vibe agent instead.'),
   ];
@@ -166,8 +201,8 @@ export async function openTenantSession(flow: FlowRecord, participant: FlowParti
   if (!offered?.available) {
     throw new AppError(offered?.reason || `A fresh ${participant.provider} session cannot be started for your account on this server.`, { code: 'PROVIDER_NOT_AVAILABLE', statusCode: 409 });
   }
-  // Claude takes the conversation id up front; Codex names its own on the first turn.
-  return participant.provider === 'claude' ? `tenant:claude:new-${randomUUID()}` : 'tenant:codex:new';
+  // Claude takes the conversation id up front; Codex and Antigravity name their own on the first turn.
+  return participant.provider === 'claude' ? `tenant:claude:new-${randomUUID()}` : `tenant:${participant.provider}:new`;
 }
 
 function parseLines(buffer: { text: string }, chunk: string, onObject: (value: Record<string, unknown>) => void): void {
@@ -203,17 +238,19 @@ export async function runTenantTurn(
   const match = TENANT_ID.exec(participant.sessionId ?? '');
   if (!user || !match) return fail('This session cannot be run for your account.');
   let cwd = '';
-  let found: TenantProbe;
+  let found: TenantProbe | null;
   try {
     cwd = await assertOwnFolder(user, flow.projectPath);
     found = await probe(user);
   } catch (error) {
     return fail((error as Error).message);
   }
+  if (!found) return fail(`This server could not start anything as the Linux user ${user}.`);
   const provider = match[1];
   const stored = match[2];
 
   let argv: string[] = [];
+  let input = prompt;
   const env: Record<string, string> = {};
   if (provider === 'claude') {
     if (!found.claude || !found.claudeSignedIn) return fail(`Claude Code is not signed in for ${user} on this server.`);
@@ -230,6 +267,17 @@ export async function runTenantTurn(
     ];
     // From the second turn on the conversation is resumed.
     if (first) participant.sessionId = `tenant:claude:${conversation}`;
+  } else if (provider === 'antigravity') {
+    if (!found.antigravity || !found.antigravitySignedIn) return fail(`Antigravity is not signed in for ${user} on this server.`);
+    Object.assign(env, AGY_ENV);
+    input = `${JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } })}\n`;
+    argv = [
+      found.antigravity, '--input-format', 'stream-json', '--output-format', 'stream-json',
+      ...(stored === 'new' ? [] : ['--conversation', stored]),
+      ...(participant.model ? ['--model', participant.model] : []),
+      ...(role === 'writer' ? ['--mode', 'accept-edits'] : ['--settings', ANTIGRAVITY_READ_ONLY]),
+      '--print=',
+    ];
   } else {
     if (!found.codex || !found.codexSignedIn) return fail(`Codex is not signed in for ${user} on this server.`);
     const sandbox = role === 'writer' ? 'workspace-write' : 'read-only';
@@ -281,6 +329,17 @@ export async function runTenantTurn(
         }
         return;
       }
+      if (provider === 'antigravity') {
+        const result = event.result as { status?: unknown; response?: unknown; error?: unknown } | undefined;
+        if (event.event === 'init' && typeof event.conversation_id === 'string') {
+          participant.sessionId = `tenant:antigravity:${event.conversation_id}`;
+        } else if (event.event === 'result' && result) {
+          finished = true;
+          if (typeof result.response === 'string' && result.response) texts.push(result.response);
+          if (result.status !== 'SUCCESS') failure = String(result.error || 'The turn ended with an error.');
+        }
+        return;
+      }
       if (type === 'thread.started' && typeof event.thread_id === 'string') {
         participant.sessionId = `tenant:codex:${event.thread_id}`;
       } else if (type === 'item.completed') {
@@ -310,7 +369,7 @@ export async function runTenantTurn(
         resolve({ ok: true, text, finalText: texts.filter((entry) => entry.trim()).at(-1) ?? text, needs: null });
       }
     });
-    child.stdin?.end(prompt);
+    child.stdin?.end(input);
   });
 }
 
