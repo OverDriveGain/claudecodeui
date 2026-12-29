@@ -12,6 +12,7 @@ import {
   slugify,
   titleFromTask,
 } from '@/modules/flows/services/flow-text.service.js';
+import { isTenantSessionId } from '@/modules/flows/services/flow-tenant.service.js';
 import type { flowFiles } from '@/modules/flows/services/flow-files.service.js';
 import type { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import type {
@@ -62,6 +63,9 @@ const participantOf = (flow: FlowRecord, step: FlowStep): FlowParticipant =>
 
 /** Client shape of a flow: no owner, no stored-only fields, with the document facts and the first step that needs the person. */
 function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
+  // A tenant's fresh session has no chat on this server; its internal id is not for clients.
+  const shown = (sessionId: string | null) => (isTenantSessionId(sessionId) ? null : sessionId);
+  const person = (participant: FlowParticipant) => ({ ...participant, sessionId: shown(participant.sessionId) });
   const waiting = flow.state === 'needs_you'
     ? flow.steps.find((step) => step.role !== 'approve' && (step.state === 'needs_you' || step.state === 'failed'))
     : undefined;
@@ -71,8 +75,8 @@ function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
     title: flow.title,
     state: flow.state,
     round: flow.round,
-    writer: flow.writer,
-    reviewers: flow.reviewers,
+    writer: person(flow.writer),
+    reviewers: flow.reviewers.map(person),
     document: {
       path: flow.documentPath,
       name: path.basename(flow.documentPath),
@@ -80,7 +84,7 @@ function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
       updatedAt: flow.documentSeenAt,
     },
     needsYou: waiting
-      ? { stepId: waiting.id, sessionId: waiting.sessionId, kind: waiting.needs?.kind ?? 'error', message: waiting.needs?.message ?? waiting.note ?? '' }
+      ? { stepId: waiting.id, sessionId: shown(waiting.sessionId), kind: waiting.needs?.kind ?? 'error', message: waiting.needs?.message ?? waiting.note ?? '' }
       : null,
     createdAt: flow.createdAt,
     updatedAt: flow.updatedAt,
@@ -90,7 +94,7 @@ function toWire(flow: FlowRecord, full: boolean): Record<string, unknown> {
   return {
     ...summary,
     task: flow.task,
-    steps: flow.steps.map(({ participant: _participant, ...step }) => step),
+    steps: flow.steps.map(({ participant: _participant, ...step }) => ({ ...step, sessionId: shown(step.sessionId) })),
     findings: flow.findings,
     changes: flow.changes,
   };

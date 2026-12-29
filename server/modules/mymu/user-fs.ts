@@ -15,7 +15,8 @@
 // Hosts where every mapped user IS the service user (berlin, thinkpad) never
 // invoke sudo — everything short-circuits to plain fs.
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -295,6 +296,37 @@ while True:
     except FileExistsError:
         i += 1
 `;
+
+/**
+ * Start a long-running program as another mapped Linux user, in a folder of
+ * that user, with its stdin/stdout/stderr as pipes. Consumer: the flows module
+ * (a fresh flow session of a tenant runs as the tenant, on the tenant's own
+ * sign-ins). Only through the sudo rule — never as the service user, and only
+ * for a user that accounts on this instance map to. `argv` and `cwd` are
+ * passed as arguments, never through a shell string. `env` adds variables for
+ * the program (sudo resets the environment).
+ */
+export function spawnAsUser(
+  user: string,
+  cwd: string,
+  argv: string[],
+  env: Record<string, string> = {},
+): ChildProcess {
+  if (!SAFE_USER_RE.test(user) || user === SERVICE_USER || !mappedForeignUsers().includes(user)) {
+    throw new Error(`cannot run as user: ${user}`);
+  }
+  for (const key of Object.keys(env)) {
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) throw new Error(`unsafe environment name: ${key}`);
+  }
+  const assignments = Object.entries(env).map(([key, value]) => `${key}=${value}`);
+  return spawn('sudo', [
+    '-n', '-u', user, '-H', '--',
+    // The service user may not be able to enter the folder itself, so the
+    // change of directory happens as the target user.
+    'bash', '-c', 'cd -- "$1" && shift && exec "$@"', 'run-as-user', cwd,
+    'env', ...assignments, ...argv,
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+}
 
 /** Read a file's bytes as the owning user. */
 export async function readFileAsUser(user: string, filePath: string): Promise<Buffer> {

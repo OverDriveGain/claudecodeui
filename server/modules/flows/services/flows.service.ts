@@ -5,6 +5,10 @@ import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.j
 import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
 import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
+import { userDb } from '@/modules/database/index.js';
+import { effectiveModelDeny, isModelBlocked } from '@/modules/mymu/index.js';
+import { currentLinuxUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
+import { SERVICE_USER } from '@/services/user-fs.js';
 import type { FlowParticipant, FlowRecord } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
@@ -22,6 +26,27 @@ const projects = createFlowProjectsService(store);
 setFlowBroadcaster((flow) => engine.toWire(flow, false));
 
 type OwnerContext = FlowRecord['owner'];
+
+/**
+ * The fresh types for one user, without the models that user's block-list
+ * hides — the same per-user rule the chat applies, so a flow is not a way
+ * around it. A fresh session is then only accepted with a model of this list.
+ */
+// Entries whose own default model is blocked for the asking user and was replaced by an allowed one.
+const replacedDefaults = new WeakSet<object>();
+
+async function freshProvidersFor(userId: string | number | null) {
+  const deny = effectiveModelDeny(userId == null ? null : userDb.getUserById(Number(userId)));
+  const providers = await listFreshProviders();
+  if (deny.length === 0) return providers;
+  return providers.map((entry) => {
+    const models = entry.models.filter((model) => !isModelBlocked(model.value, deny));
+    const defaultBlocked = entry.defaultModel ? isModelBlocked(entry.defaultModel, deny) : false;
+    const scoped = { ...entry, models, defaultModel: defaultBlocked ? (models[0]?.value ?? null) : entry.defaultModel };
+    if (defaultBlocked) replacedDefaults.add(scoped);
+    return scoped;
+  });
+}
 type ParticipantInput = { kind?: unknown; sessionId?: unknown; provider?: unknown; model?: unknown };
 
 const isInside = (folder: string, candidate: string): boolean =>
@@ -56,9 +81,16 @@ async function resolveParticipant(
     if (!entry || !entry.available) {
       throw new AppError(entry?.reason || `A fresh ${provider || 'session'} cannot be started on this host.`, { code: 'PROVIDER_NOT_AVAILABLE', statusCode: 409 });
     }
-    const model = typeof input.model === 'string' && input.model.trim() ? input.model.trim() : null;
+    // Without a pick the type runs on its own default — unless that default is blocked for this user; then the replacement is named.
+    const model = typeof input.model === 'string' && input.model.trim()
+      ? input.model.trim()
+      : (replacedDefaults.has(entry) ? entry.defaultModel : null);
     if (model && entry.models.length > 0 && !entry.models.some((candidate) => candidate.value === model)) {
       throw new AppError(`${entry.label} has no model "${model}" on this host.`, { code: 'MODEL_NOT_AVAILABLE', statusCode: 400 });
+    }
+    const tenant = currentLinuxUser();
+    if (tenant && tenant !== SERVICE_USER && !isPathOwnedByLinuxUser(project.path, tenant)) {
+      throw new AppError('A fresh session can only be started in a folder of your own home on this server.', { code: 'PATH_NOT_ALLOWED', statusCode: 403 });
     }
     return { kind: 'fresh', provider, model, name: `new ${entry.label} session`, sessionId: null, sameProject: true };
   }
@@ -99,7 +131,7 @@ export const flowsService = {
 
   readKnowledge: (userId: string | number | null, id: string) => projects.readKnowledge(userId, id),
   writeKnowledge: (userId: string | number | null, id: string, text: unknown) => projects.writeKnowledge(userId, id, text),
-  listFreshProviders,
+  listFreshProviders: freshProvidersFor,
 
   listFlows(userId: string | number | null, projectId: string | null) {
     return engine.list(userId, projectId).map((flow) => engine.toWire(flow, false));
@@ -117,7 +149,7 @@ export const flowsService = {
     const reviewerInputs = Array.isArray(body.reviewers) ? body.reviewers : [];
     if (reviewerInputs.length === 0) throw new AppError('Pick at least one reviewer.', { code: 'REVIEWER_REQUIRED', statusCode: 400 });
 
-    const [agents, fresh] = await Promise.all([projects.hostAgents(), listFreshProviders()]);
+    const [agents, fresh] = await Promise.all([projects.hostAgents(), freshProvidersFor(owner.userId)]);
     const writer = await resolveParticipant(body.writer, 'writer', project, agents, fresh);
     const reviewers: FlowParticipant[] = [];
     for (const input of reviewerInputs) {

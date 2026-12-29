@@ -3,6 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  isTenantSessionId,
+  listTenantFreshProviders,
+  openTenantSession,
+  runTenantTurn,
+  stopTenantTurn,
+  tenantOf,
+} from '@/modules/flows/services/flow-tenant.service.js';
 import { notifyFlowAttention } from '@/modules/notifications/index.js';
 import {
   providerAuthService,
@@ -315,6 +323,8 @@ function closeAntigravity(flow: FlowRecord, participant: FlowParticipant): void 
 /** Used by the flows barrel as the engine's real drivers. */
 export const flowDrivers: FlowDrivers = {
   async openFresh(flow, participant, role) {
+    // A tenant's fresh session runs as the tenant or not at all.
+    if (tenantOf(flow)) return openTenantSession(flow, participant);
     if (participant.provider === 'antigravity') return openAntigravity(flow, participant, role);
     if (!isLocalFresh(participant)) {
       throw new AppError(`A fresh ${participant.provider} session cannot be started on this server.`, { code: 'PROVIDER_NOT_AVAILABLE', statusCode: 409 });
@@ -328,6 +338,10 @@ export const flowDrivers: FlowDrivers = {
   },
 
   async closeFresh(flow, participant) {
+    if (tenantOf(flow)) {
+      stopTenantTurn(flow, participant);
+      return;
+    }
     if (participant.provider === 'antigravity') closeAntigravity(flow, participant);
     // A fresh Claude / Codex / OpenCode session runs per turn: nothing stays open.
   },
@@ -335,6 +349,9 @@ export const flowDrivers: FlowDrivers = {
   runTurn(flow, participant, role, prompt, hooks) {
     if (!participant.sessionId) {
       return Promise.resolve({ ok: false, text: '', needs: { kind: 'error', message: 'This participant has no session.' } });
+    }
+    if (participant.kind === 'fresh' && (tenantOf(flow) || isTenantSessionId(participant.sessionId))) {
+      return runTenantTurn(flow, participant, role, prompt, hooks);
     }
     return inOwnerContext(flow, () => (isLocalFresh(participant)
       ? runLocalTurn(flow, participant, role, prompt, hooks)
@@ -344,6 +361,10 @@ export const flowDrivers: FlowDrivers = {
   async abortTurn(flow, participant) {
     if (!participant.sessionId) return;
     const sessionId = participant.sessionId;
+    if (participant.kind === 'fresh' && (tenantOf(flow) || isTenantSessionId(sessionId))) {
+      stopTenantTurn(flow, participant);
+      return;
+    }
     if (isLocalFresh(participant)) {
       await providerRuntimeService.abort(participant.provider as LLMProvider, sessionId).catch(() => false);
       chatRunRegistry.completeRun(sessionId, { exitCode: 0, aborted: true });
@@ -380,15 +401,10 @@ export function setFlowBroadcaster(summarize: (flow: FlowRecord) => unknown): vo
  * current user. Consumer: flows routes (`GET /api/flows/providers`).
  */
 export async function listFreshProviders(): Promise<FlowFreshProvider[]> {
-  // A fresh session runs as the server's own Linux user, on that user's
-  // sign-ins. An account that maps to another Linux user must never get a
-  // session started as someone else, so for it every fresh type is off.
+  // An account that maps to another Linux user gets its fresh sessions started
+  // as that user, on that user's own sign-ins — never as the server's user.
   const tenant = currentLinuxUser();
-  if (tenant && tenant !== SERVICE_USER) {
-    const reason = 'Fresh sessions are not available for your account on this host yet: the server cannot start them as your own user. Pick existing agents instead.';
-    return [...LOCAL_FRESH, { provider: 'antigravity', label: 'Antigravity' }, { provider: 'kimi', label: 'Kimi Code' }, { provider: 'vibe', label: 'Mistral Vibe' }]
-      .map(({ provider, label }) => ({ provider, label, available: false, reason, models: [], defaultModel: null }));
-  }
+  if (tenant && tenant !== SERVICE_USER) return listTenantFreshProviders(tenant);
   const providers: FlowFreshProvider[] = [];
   for (const { provider, label } of LOCAL_FRESH) {
     let available = false;

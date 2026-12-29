@@ -60,8 +60,8 @@ router.put('/projects/:id/knowledge', asyncHandler(async (req: Request, res: Res
   res.json(createApiSuccessResponse(await flowsService.writeKnowledge(userIdOf(req), param(req, 'id'), bodyOf(req).text)));
 }));
 
-router.get('/providers', asyncHandler(async (_req: Request, res: Response) => {
-  res.json(createApiSuccessResponse({ providers: await flowsService.listFreshProviders() }));
+router.get('/providers', asyncHandler(async (req: Request, res: Response) => {
+  res.json(createApiSuccessResponse({ providers: await flowsService.listFreshProviders(userIdOf(req)) }));
 }));
 
 router.get('/', asyncHandler(async (req: Request, res: Response) => {
