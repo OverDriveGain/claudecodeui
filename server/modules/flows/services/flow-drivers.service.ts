@@ -22,6 +22,7 @@ import {
   sessionsService,
 } from '@/modules/providers/index.js';
 import { chatRunRegistry, connectedClients, WS_OPEN_STATE } from '@/modules/websocket/index.js';
+import { isRemoteAgentWorking } from '@/remote-control/rc-client.js';
 import { allowAgentNameAtRuntime, listRemoteAgents, revokeRuntimeAgentName } from '@/services/rc.service.js';
 import { currentAgentAllow, currentLinuxUser, runWithUserContext } from '@/services/user-context.js';
 import { SERVICE_USER } from '@/services/user-fs.js';
@@ -63,6 +64,7 @@ const LOCAL_FRESH: Array<{ provider: LLMProvider; label: string }> = [
   { provider: 'opencode', label: 'OpenCode' },
 ];
 const NO_ACTIVITY_MS = 20 * 60 * 1000;
+const SILENT_WORK_MAX_MS = 2 * 60 * 60 * 1000;
 const BUSY_WAIT_MS = 10 * 60 * 1000;
 const POLL_MS = 700;
 
@@ -99,7 +101,12 @@ function describePermission(frame: AnyRecord): FlowStepNeeds {
  * Reads the frames of ONE turn and settles when its `complete` arrives. Shared
  * by both send paths: the frames are the same normalized chat frames.
  */
-function createTurnReader(hooks: FlowTurnHooks, settle: (outcome: FlowTurnOutcome) => void) {
+function createTurnReader(
+  hooks: FlowTurnHooks,
+  settle: (outcome: FlowTurnOutcome) => void,
+  isStillWorking: () => Promise<boolean | null> = async () => false,
+) {
+  let lastFrameAt = Date.now();
   const texts: string[] = [];
   let deltas = '';
   let lastError = '';
@@ -115,8 +122,16 @@ function createTurnReader(hooks: FlowTurnHooks, settle: (outcome: FlowTurnOutcom
   };
   const armIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      finish({ ok: false, text: '', needs: { kind: 'error', message: 'No activity for 20 minutes. Open the chat to see where it stands, then retry.' } });
+    idleTimer = setTimeout(async () => {
+      // An agent waiting on long work sends nothing for a while; that is not a stall.
+      const quietMs = Date.now() - lastFrameAt;
+      const seen = lastFrameAt;
+      if (quietMs < SILENT_WORK_MAX_MS && await isStillWorking().catch(() => null)) {
+        if (!settled && seen === lastFrameAt) armIdle();
+        return;
+      }
+      if (seen !== lastFrameAt) return;
+      finish({ ok: false, text: '', needs: { kind: 'error', message: `No activity for ${Math.round(quietMs / 60_000)} minutes. Open the chat to see where it stands, then retry.` } });
     }, NO_ACTIVITY_MS);
     idleTimer.unref?.();
   };
@@ -132,6 +147,7 @@ function createTurnReader(hooks: FlowTurnHooks, settle: (outcome: FlowTurnOutcom
       const frame = raw as AnyRecord;
       const kind = String(frame.kind ?? '');
       if (kind === 'activity') return;
+      lastFrameAt = Date.now();
       armIdle();
       if (kind === 'permission_request') {
         waitingOnPerson = true;
@@ -183,7 +199,7 @@ function runLiveTurn(flow: FlowRecord, participant: FlowParticipant, prompt: str
     const reader = createTurnReader(hooks, (outcome) => {
       socket.readyState = 3;
       resolve(outcome);
-    });
+    }, async () => (/^(?:cse|session)_/.test(sessionId) ? isRemoteAgentWorking(sessionId) : false));
     if (!relay) {
       reader.fail('Live agents are not available on this server.');
       return;

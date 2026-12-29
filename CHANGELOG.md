@@ -2,6 +2,13 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.63] — MyMu (2026-12-29)
+
+### Fixed
+- **A live agent's turn was declared finished after 5 silent minutes**, also while the agent was waiting on long work. A flow then said the draft was not written, and a "finished" notification was sent too early. The relay is now asked whether the agent is still working before a silent turn is ended.
+- A flow step no longer stops after 20 silent minutes while its agent is still working.
+- Retrying a draft that was reported missing goes on with the document when it has arrived since, instead of having it written again.
+
 ## [1.37.62] — MyMu (2026-12-29)
 
 ### Added

@@ -485,7 +485,7 @@ const TURNOPEN_TRUST_MAX_MS =
 // GUI. The bound sits ABOVE the documented "2-minute silent build emits nothing"
 // case so a legitimately-quiet long tool call is never mistaken for a dead turn.
 const RC_TURN_FINALIZE_MS =
-  Math.max(3 * 60_000, parseInt(process.env.RC_TURN_FINALIZE_MS || '', 10) || 5 * 60_000);
+  Math.max(1000, parseInt(process.env.RC_TURN_FINALIZE_MS || '', 10) || 5 * 60_000);
 
 function isWorkerRunning(s) {
   if (s.worker_status !== 'running') return false;
@@ -899,6 +899,51 @@ export async function getSessionCwd(sessionId) {
     }
   }
   return null;
+}
+
+/**
+ * Whether the relay says this agent is still inside a turn. It keeps saying so
+ * while the agent waits silently (a long command, background work), and stops
+ * within a second or two of a result, an interrupt or a dead CLI.
+ * Null = the relay did not answer. Consumers: the stall watchdog below, flow drivers.
+ * @returns {Promise<boolean | null>}
+ */
+export async function isRemoteAgentWorking(sessionId) {
+  for (const account of await accountTryOrder(sessionId)) {
+    try {
+      const r = await relayFetch(`${BASE}/v1/sessions/${toSessionId(sessionId)}`, { headers: headers(account, { beta: BETA_CCR, org: true }) });
+      if (!r.ok) continue; // wrong account / expired — try the next
+      const j = await r.json();
+      if (typeof j?.session_status !== 'string') return null;
+      return j.connection_status === 'connected'
+        && (j.session_status === 'running' || j.session_status === 'requires_action');
+    } catch {
+      // try the next account
+    }
+  }
+  return null;
+}
+
+// Longest silence for which "still working" is believed, and for which a relay
+// that does not answer is given the benefit of the doubt.
+const RC_SILENT_TURN_MAX_MS = 2 * 60 * 60_000;
+const RC_SILENT_TURN_UNKNOWN_MS = 30 * 60_000;
+const RC_SILENT_TURN_RECHECK_MS = Math.min(60_000, RC_TURN_FINALIZE_MS);
+
+/** A turn went silent past the finalize bound: end it only when the agent is not working any more. */
+async function settleSilentTurn(sessionId, entry, quietMs) {
+  if (entry.silentCheckInFlight || Date.now() - (entry.silentCheckAt || 0) < RC_SILENT_TURN_RECHECK_MS) return;
+  entry.silentCheckInFlight = true;
+  entry.silentCheckAt = Date.now();
+  try {
+    // First whatever the socket missed: a flushed result ends the turn properly.
+    await syncStalledUpstream(sessionId, entry);
+    const working = await isRemoteAgentWorking(sessionId);
+    if (!entry.turnOpen || Date.now() - (entry.lastUpstreamAt || 0) < RC_TURN_FINALIZE_MS) return;
+    if (quietMs < (working === null ? RC_SILENT_TURN_UNKNOWN_MS : working ? RC_SILENT_TURN_MAX_MS : 0)) return;
+    console.log('[rc] finalizing silent open turn (no result — interrupted?)', { sessionId, quietMs, working });
+    finalizeRemoteTurn(sessionId, entry);
+  } finally { entry.silentCheckInFlight = false; }
 }
 
 // ───────────────────────────── DRIVE SIDE ──────────────────────────────────
@@ -1456,15 +1501,12 @@ async function openRemoteUpstream(sessionId, entry) {
       // threshold is suspect — cross-check the events API (original behaviour).
       const quiet = now - (entry.lastUpstreamAt || 0);
       if (quiet < RC_STALL_QUIET_MS) return;
-      // Past the FINALIZE bound with no event at all: a real `result` would have
-      // flushed to the events API by now (syncStalledUpstream ran on the ticks in
-      // between and found nothing). Treat it as an interrupted turn that never
-      // produced a result and synthesize the turn-end so the loader releases. The
-      // bound is above the documented 2-minute silent-build case, so genuine long
-      // tool calls are never finalized early.
+      // Past the FINALIZE bound with no event at all: either an interrupted turn
+      // that never produced a result (its end is synthesized so the loader
+      // releases), or an agent waiting on long work. Silence cannot tell the two
+      // apart, so the relay is asked.
       if (quiet >= RC_TURN_FINALIZE_MS) {
-        console.log('[rc] finalizing silent open turn (no result — interrupted?)', { sessionId, quietMs: quiet });
-        finalizeRemoteTurn(sessionId, entry);
+        void settleSilentTurn(sessionId, entry, quiet);
         return;
       }
     } else {

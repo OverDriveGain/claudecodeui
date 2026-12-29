@@ -418,3 +418,27 @@ test('a program error is shown as the sentence inside it', () => {
   assert.equal(plainError('Codex Exec exited with code 1: WARNING: proceeding {x}\nError: this setting is gone\n'), 'this setting is gone');
   assert.equal(plainError('Codex Exec exited with code 1: Reading prompt'), 'Codex Exec exited with code 1: Reading prompt');
 });
+
+test('retrying a missing draft goes on with the document when it arrived in the meantime', async () => {
+  const engine = makeEngine();
+  const flow = await start(engine, [fresh('codex')]);
+  await tick();
+  await answer('writer', ok('still working in the background'));
+  assert.equal(flow.steps[0].needs?.kind, 'no_result');
+
+  // Still missing: the writer is asked again.
+  engine.retry(flow.id, 1, null);
+  await tick();
+  await tick();
+  await answer('writer', ok('nothing yet'));
+  assert.equal(flow.steps[0].needs?.kind, 'no_result');
+
+  fs.writeFileSync(flow.documentPath, 'the late draft');
+  engine.retry(flow.id, 1, null);
+  await tick();
+  await tick();
+  await tick();
+  assert.equal(flow.steps[0].state, 'done');
+  assert.ok(!turns.some((turn) => turn.participant.name === 'writer'), 'the writer is not asked again');
+  assert.equal(flow.steps[1].state, 'working');
+});

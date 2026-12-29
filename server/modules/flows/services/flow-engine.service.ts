@@ -115,6 +115,8 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
   const attempts = new Map<string, number>();
   // Steps whose next start asks only for the missing result block.
   const reminders = new Set<string>();
+  // Write steps retried because the document was missing: it may have arrived since.
+  const maybeWritten = new Set<string>();
   let loaded = false;
 
   const key = (flow: FlowRecord, step: FlowStep) => `${flow.id}:${step.id}`;
@@ -302,6 +304,15 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
 
     void (async () => {
       try {
+        // The document's name was free when the flow started, so a file there now
+        // is the writer's: a retry goes on with it instead of writing it again.
+        if (maybeWritten.delete(key(flow, step)) && (await files.read(flow.documentPath))?.trim()) {
+          if (!current()) return;
+          reminders.delete(key(flow, step));
+          await finishStep(flow, step, { ok: true, text: '', needs: null });
+          if (current()) advance(flow);
+          return;
+        }
         if (participant.kind === 'fresh' && !participant.sessionId) {
           participant.sessionId = await drivers.openFresh(flow, participant, role, Math.max(0, step.participant));
           if (!current()) return;
@@ -589,6 +600,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
       for (const step of targets) {
         // Any turn still running for the old attempt is ignored from here on.
         attempts.set(key(flow, step), (attempts.get(key(flow, step)) ?? 0) + 1);
+        if (step.role === 'write' && step.needs?.kind === 'no_result') maybeWritten.add(key(flow, step));
         step.state = 'waiting';
         step.needs = null;
       }
