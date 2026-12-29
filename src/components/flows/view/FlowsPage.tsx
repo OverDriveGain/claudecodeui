@@ -62,6 +62,7 @@ export default function FlowsPage({ isMobile, onMenuClick }: { isMobile: boolean
               onBack={() => navigate('/flows')}
               onNewFlow={() => navigate(`/flows/p/${enc(route.projectId)}/new`)}
               onOpenFlow={(flowId) => navigate(`/flows/f/${enc(flowId)}`)}
+              onOpenSession={(sessionId) => navigate(`/session/${enc(sessionId)}`)}
             />
           ) : null}
           {route.screen === 'new' ? (

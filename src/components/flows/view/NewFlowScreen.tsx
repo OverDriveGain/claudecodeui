@@ -4,7 +4,7 @@ import { Button, Input } from '../../../shared/view/ui';
 import { providerDisplayName } from '../../../utils/liveAgents';
 import { errorText } from '../../../utils/readError';
 import { flowsApi } from '../api';
-import { reviewerHint, startHint } from '../flowLabels';
+import { knowledgeOrigin, reviewerHint, startHint } from '../flowLabels';
 import type { FlowParticipantInput, FlowProject, FlowProviderOption } from '../types';
 
 import { BackLink, ErrorNote, GroupLabel, PickRow, SectionTitle } from './parts';
@@ -176,6 +176,11 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
       <BackLink label={project?.name ?? 'Project'} onClick={onBack} />
       <h1 className="mt-2 text-xl font-semibold text-foreground">New flow</h1>
       <p className="mt-1 text-sm text-muted-foreground">in {project?.name ?? '…'}</p>
+      {knowledgeOrigin(project?.knowledge) ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          What writers and reviewers read about the project: {knowledgeOrigin(project?.knowledge)}
+        </p>
+      ) : null}
       <ErrorNote message={loadError} className="mt-4" />
 
       <SectionTitle hint="The only one that changes the document. Any type: Claude, Codex, Antigravity, Kimi.">
@@ -204,7 +209,7 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
           })
         )}
       </div>
-      <GroupLabel hint="A new session of any type. It reads PROJECT.md and the code, and stays open until you approve.">
+      <GroupLabel hint="A new session of any type. It reads the project's background and the code, and stays open until you approve.">
         Start fresh in this project
       </GroupLabel>
       <div className="space-y-2">

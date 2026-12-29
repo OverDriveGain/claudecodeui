@@ -2,6 +2,16 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.64] — MyMu (2026-12-30)
+
+### Added
+- **A project without a PROJECT.md is no longer "empty".** Its README.md, CLAUDE.md, AGENTS.md and GEMINI.md stand in, read-only and shortened when long, and flows give them to writers and reviewers as background. The project page and the New flow page say "Taken from: …".
+- "Use this as a start" copies that text into the editor.
+- "Fill from the agent" asks an agent of the project for a PROJECT.md. The answer is a proposal: nothing is written until a person saves it.
+
+### Fixed
+- A flow step that waited for a permission could show "Working" when the agent ran other tools at the same time. It now stays on "Needs you" until the permission is answered.
+
 ## [1.37.63] — MyMu (2026-12-29)
 
 ### Fixed

@@ -4,8 +4,8 @@ import { ChevronRight } from 'lucide-react';
 import { Button } from '../../../shared/view/ui';
 import { errorText } from '../../../utils/readError';
 import { flowsApi } from '../api';
-import { flowMeta, flowStatus, shortPath } from '../flowLabels';
-import type { FlowKnowledge, FlowProject, FlowSummary } from '../types';
+import { flowMeta, flowStatus, knowledgeOrigin, shortPath } from '../flowLabels';
+import type { FlowKnowledge, FlowKnowledgeDraft, FlowProject, FlowSummary } from '../types';
 
 import { BackLink, ErrorNote, SectionTitle, StatusText } from './parts';
 
@@ -14,9 +14,10 @@ type Props = {
   onBack: () => void;
   onNewFlow: () => void;
   onOpenFlow: (flowId: string) => void;
+  onOpenSession: (sessionId: string) => void;
 };
 
-export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow }: Props) {
+export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow, onOpenSession }: Props) {
   const [project, setProject] = useState<FlowProject | null>(null);
   const [flows, setFlows] = useState<FlowSummary[] | null>(null);
   const [error, setError] = useState('');
@@ -25,6 +26,9 @@ export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow
   const [draft, setDraft] = useState('');
   const [knowledgeError, setKnowledgeError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [proposal, setProposal] = useState<FlowKnowledgeDraft | null>(null);
+  const [askWhom, setAskWhom] = useState('');
+  const [asking, setAsking] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -45,6 +49,64 @@ export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow
     return () => window.clearInterval(timer);
   }, [load]);
 
+  // The proposal of an agent, also one asked for on another device.
+  const proposalState = proposal?.state;
+  useEffect(() => {
+    let cancelled = false;
+    const read = () =>
+      flowsApi.draft(projectId).then(
+        (next) => { if (!cancelled) setProposal(next); },
+        () => { /* the next tick asks again; the project itself reports a lost server */ },
+      );
+    if (proposalState === undefined) void read();
+    const timer = proposalState === 'working' ? window.setInterval(() => void read(), 3000) : undefined;
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [projectId, proposalState]);
+
+  const agents = project?.agents ?? [];
+  const agentToAsk = agents.find((agent) => agent.sessionId === askWhom) ?? agents[0];
+
+  const askAgent = async () => {
+    if (asking || !agentToAsk) return;
+    setAsking(true);
+    setKnowledgeError('');
+    try {
+      setProposal(await flowsApi.startDraft(projectId, agentToAsk.sessionId));
+    } catch (failure) {
+      setKnowledgeError(errorText(failure));
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const dismissProposal = async () => {
+    setKnowledgeError('');
+    try {
+      await flowsApi.dismissDraft(projectId);
+      setProposal(null);
+    } catch (failure) {
+      setKnowledgeError(errorText(failure));
+    }
+  };
+
+  const editText = (text: string) => {
+    setKnowledgeError('');
+    setDraft(text);
+    setEditing(true);
+  };
+
+  const startFromFiles = async () => {
+    setKnowledgeError('');
+    try {
+      editText((await flowsApi.knowledge(projectId)).derivedText ?? '');
+    } catch (failure) {
+      setKnowledgeError(errorText(failure));
+    }
+  };
+
   const openEditor = async () => {
     setKnowledgeError('');
     try {
@@ -64,6 +126,7 @@ export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow
     try {
       setKnowledge(await flowsApi.saveKnowledge(projectId, draft));
       setEditing(false);
+      setProposal(null);
       void load();
     } catch (failure) {
       setKnowledgeError(errorText(failure));
@@ -72,7 +135,14 @@ export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow
     }
   };
 
-  const knowledgeExists = knowledge?.exists ?? project?.knowledge?.exists;
+  const facts = project?.knowledge ?? knowledge;
+  const origin = knowledgeOrigin(facts);
+  const proposalSession = proposal?.sessionId;
+  const openChatButton = proposalSession ? (
+    <Button variant="outline" size="sm" onClick={() => onOpenSession(proposalSession)}>
+      Open chat
+    </Button>
+  ) : null;
 
   return (
     <div>
@@ -89,8 +159,10 @@ export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow
             <p className="mt-0.5 text-xs text-muted-foreground">
               What the product is, the rules, what good looks like. Every writer and reviewer reads it first.
             </p>
-            {knowledgeExists === false && !editing ? (
-              <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">Not written yet.</p>
+            {facts?.source !== 'PROJECT.md' && origin && !editing ? (
+              <p className={`mt-1 text-xs ${facts?.source === 'derived' ? 'text-foreground' : 'text-amber-600 dark:text-amber-400'}`}>
+                {facts?.source === 'derived' ? `Not written yet. ${origin}` : origin}
+              </p>
             ) : null}
           </div>
           {!editing ? (
@@ -117,6 +189,61 @@ export default function ProjectScreen({ projectId, onBack, onNewFlow, onOpenFlow
                 {saving ? 'Saving…' : 'Save'}
               </Button>
             </div>
+          </div>
+        ) : null}
+        {!editing && proposal?.state === 'working' ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2" aria-live="polite">
+            <p className={`min-w-0 flex-1 break-words text-xs ${proposal.needs ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>
+              {proposal.needs?.message || `${proposal.agent ?? 'The agent'} is writing a proposal. You can leave this page.`}
+            </p>
+            {openChatButton}
+          </div>
+        ) : null}
+        {!editing && proposal?.state === 'ready' ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2" aria-live="polite">
+            <p className="min-w-0 flex-1 text-xs text-foreground">
+              {proposal.agent ?? 'The agent'} wrote a proposal. Nothing is saved until you save it.
+            </p>
+            <Button variant="ghost" size="sm" onClick={() => void dismissProposal()}>
+              Discard
+            </Button>
+            <Button size="sm" onClick={() => editText(proposal.text ?? '')}>
+              Review proposal
+            </Button>
+          </div>
+        ) : null}
+        {!editing && proposal?.state === 'failed' ? (
+          <>
+            <ErrorNote message={proposal.error || 'The agent could not write a proposal.'} className="mt-3" />
+            <div className="mt-2">{openChatButton}</div>
+          </>
+        ) : null}
+        {!editing && project && proposal?.state !== 'working' && proposal?.state !== 'ready' ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {facts?.source === 'derived' ? (
+              <Button variant="outline" size="sm" onClick={() => void startFromFiles()}>
+                Use this as a start
+              </Button>
+            ) : null}
+            {agentToAsk ? (
+              <Button variant="outline" size="sm" disabled={asking} onClick={() => void askAgent()}>
+                {asking ? 'Asking…' : agents.length > 1 ? 'Fill from the agent' : `Fill from ${agentToAsk.name}`}
+              </Button>
+            ) : null}
+            {agents.length > 1 ? (
+              <select
+                aria-label="Agent to ask"
+                value={agentToAsk?.sessionId ?? ''}
+                onChange={(event) => setAskWhom(event.target.value)}
+                className="h-8 min-w-0 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+              >
+                {agents.map((agent) => (
+                  <option key={agent.sessionId} value={agent.sessionId}>
+                    {agent.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
           </div>
         ) : null}
         <ErrorNote message={knowledgeError} className="mt-3" />

@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
+import { KNOWLEDGE_FILE, readProjectKnowledge } from '@/modules/flows/services/flow-knowledge.service.js';
 import type { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import { getRemoteAgentCwd, isAgentHostedHere, listRemoteAgents } from '@/services/rc.service.js';
 import { currentLinuxUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
+import type { FlowKnowledgeSource } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
 
 /**
@@ -17,7 +19,6 @@ import { AppError } from '@/shared/utils.js';
  * stable across restarts and the same for every client.
  */
 
-const KNOWLEDGE_FILE = 'PROJECT.md';
 const MAX_KNOWLEDGE_CHARS = 200_000;
 const CWD_TTL_MS = 60_000;
 
@@ -27,7 +28,14 @@ type FlowProject = {
   name: string;
   path: string;
   added: boolean;
-  knowledge: { path: string; exists: boolean; updatedAt: string | null };
+  knowledge: {
+    path: string;
+    exists: boolean;
+    updatedAt: string | null;
+    source: 'PROJECT.md' | 'derived' | 'none';
+    /** The files a derived text is taken from; empty otherwise. */
+    sources: FlowKnowledgeSource[];
+  };
   agents: ProjectAgent[];
 };
 type ProjectDependencies = {
@@ -48,10 +56,11 @@ const PROVIDER_BY_PREFIX: Record<string, string> = {
 
 const projectId = (absolutePath: string): string => createHash('sha1').update(absolutePath).digest('hex').slice(0, 12);
 
-async function knowledgeFacts(projectPath: string): Promise<FlowProject['knowledge']> {
-  const file = path.join(projectPath, KNOWLEDGE_FILE);
-  const exists = await flowFiles.exists(file);
-  return { path: file, exists, updatedAt: exists ? flowFiles.modifiedAt(file) : null };
+/** The knowledge of a project as clients get it: the summary for lists, and the texts for the project page. */
+async function describeKnowledge(projectPath: string) {
+  const { text, derivedText, ...facts } = await readProjectKnowledge(projectPath);
+  const summary: FlowProject['knowledge'] = { ...facts, updatedAt: facts.exists ? flowFiles.modifiedAt(facts.path) : null };
+  return { summary, text, derivedText };
 }
 
 /**
@@ -138,7 +147,7 @@ export function createFlowProjectsService(
           name: name || defaultProjectName(projectPath),
           path: projectPath,
           added,
-          knowledge: { path: path.join(projectPath, KNOWLEDGE_FILE), exists: false, updatedAt: null },
+          knowledge: { path: path.join(projectPath, KNOWLEDGE_FILE), exists: false, updatedAt: null, source: 'none', sources: [] },
           agents: [],
         };
         byPath.set(projectPath, project);
@@ -159,7 +168,7 @@ export function createFlowProjectsService(
       .filter((added) => added.name && String(added.userId ?? '') === String(userId ?? ''))
       .map((added) => added.path));
     await Promise.all([...byPath.values()].map(async (project) => {
-      project.knowledge = await knowledgeFacts(project.path);
+      project.knowledge = (await describeKnowledge(project.path)).summary;
     }));
     makeNamesUnique([...byPath.values()], named);
     return [...byPath.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -211,8 +220,8 @@ export function createFlowProjectsService(
 
     async readKnowledge(userId: string | number | null, id: string) {
       const project = await get(userId, id);
-      const text = (await flowFiles.read(project.knowledge.path)) ?? '';
-      return { text, ...(await knowledgeFacts(project.path)) };
+      const { summary, text, derivedText } = await describeKnowledge(project.path);
+      return { text, derivedText, ...summary };
     },
 
     async writeKnowledge(userId: string | number | null, id: string, rawText: unknown) {
@@ -228,7 +237,8 @@ export function createFlowProjectsService(
       } catch (error) {
         throw new AppError(`PROJECT.md could not be saved in ${project.path}: ${(error as Error).message}`, { code: 'KNOWLEDGE_NOT_WRITABLE', statusCode: 500 });
       }
-      return { text: rawText, ...(await knowledgeFacts(project.path)) };
+      const { summary, derivedText } = await describeKnowledge(project.path);
+      return { text: rawText, derivedText, ...summary };
     },
   };
 }

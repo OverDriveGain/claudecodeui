@@ -5,6 +5,7 @@ import type {
   Flow,
   FlowDocument,
   FlowKnowledge,
+  FlowKnowledgeDraft,
   FlowParticipantInput,
   FlowProject,
   FlowProviderOption,
@@ -45,6 +46,11 @@ export const flowsApi = {
   knowledge: (id: string) => call<FlowKnowledge>(`/api/flows/projects/${enc(id)}/knowledge`),
   saveKnowledge: (id: string, text: string) =>
     call<FlowKnowledge>(`/api/flows/projects/${enc(id)}/knowledge`, 'PUT', { text }),
+  /** Asks an agent of the project for a PROJECT.md proposal; nothing is saved by it. */
+  startDraft: (id: string, sessionId: string) =>
+    call<FlowKnowledgeDraft>(`/api/flows/projects/${enc(id)}/knowledge/draft`, 'POST', { sessionId }),
+  draft: (id: string) => call<FlowKnowledgeDraft>(`/api/flows/projects/${enc(id)}/knowledge/draft`),
+  dismissDraft: (id: string) => call<unknown>(`/api/flows/projects/${enc(id)}/knowledge/draft`, 'DELETE'),
   providers: (projectId: string) =>
     call<{ providers: FlowProviderOption[] }>(`/api/flows/providers?projectId=${enc(projectId)}`).then(
       (d) => d?.providers ?? [],

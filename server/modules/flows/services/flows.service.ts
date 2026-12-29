@@ -1,12 +1,14 @@
 import path from 'node:path';
 
-import { flowDrivers, listFreshProviders, setFlowBroadcaster } from '@/modules/flows/services/flow-drivers.service.js';
+import { flowDrivers, listFreshProviders, runAgentTurn, setFlowBroadcaster } from '@/modules/flows/services/flow-drivers.service.js';
 import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
 import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
+import { createKnowledgeDrafts } from '@/modules/flows/services/flow-knowledge-draft.service.js';
 import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import { userDb } from '@/modules/database/index.js';
 import { effectiveModelDeny, isModelBlocked } from '@/modules/mymu/index.js';
+import { listRemoteAgents } from '@/services/rc.service.js';
 import { currentLinuxUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
 import { SERVICE_USER } from '@/services/user-fs.js';
 import type { FlowParticipant, FlowRecord } from '@/shared/types.js';
@@ -22,6 +24,11 @@ import { AppError } from '@/shared/utils.js';
 const store = createFlowStore();
 const engine = createFlowEngine(flowDrivers, store, flowFiles);
 const projects = createFlowProjectsService(store);
+const drafts = createKnowledgeDrafts({
+  runTurn: runAgentTurn,
+  agentStates: () => listRemoteAgents(),
+  busyAgentSessions: () => engine.busyAgentSessions(),
+});
 
 setFlowBroadcaster((flow) => engine.toWire(flow, false));
 
@@ -143,7 +150,20 @@ export const flowsService = {
   },
 
   readKnowledge: (userId: string | number | null, id: string) => projects.readKnowledge(userId, id),
-  writeKnowledge: (userId: string | number | null, id: string, text: unknown) => projects.writeKnowledge(userId, id, text),
+  async writeKnowledge(userId: string | number | null, id: string, text: unknown) {
+    const saved = await projects.writeKnowledge(userId, id, text);
+    // The person has settled the text; an open proposal is history.
+    if (drafts.get(userId, id).state !== 'working') drafts.dismiss(userId, id);
+    return saved;
+  },
+  async startKnowledgeDraft(owner: OwnerContext, id: string, sessionId: unknown) {
+    return drafts.start(owner, await projects.get(owner.userId, id), sessionId);
+  },
+  async getKnowledgeDraft(userId: string | number | null, id: string) {
+    await projects.get(userId, id);
+    return drafts.get(userId, id);
+  },
+  dismissKnowledgeDraft: (userId: string | number | null, id: string) => drafts.dismiss(userId, id),
   listFreshProviders: freshProvidersFor,
 
   listFlows(userId: string | number | null, projectId: string | null) {

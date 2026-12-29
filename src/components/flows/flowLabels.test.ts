@@ -5,6 +5,7 @@ import {
   findingLabel,
   flowMeta,
   flowStatus,
+  knowledgeOrigin,
   latestFindings,
   plural,
   pollDelay,
@@ -20,6 +21,16 @@ test('stepLabel: the approve step reads "Your turn" only when the flow waits for
   assert.equal(stepLabel({ role: 'approve', state: 'done' }, 'approved').label, 'Done');
   assert.equal(stepLabel({ role: 'review', state: 'needs_you' }, 'needs_you').label, 'Needs you');
   assert.equal(stepLabel({ role: 'write', state: 'working' }, 'running').tone, 'working');
+});
+
+test('knowledgeOrigin names the files a derived text is taken from', () => {
+  assert.equal(knowledgeOrigin({ source: 'PROJECT.md' }), 'PROJECT.md');
+  assert.equal(
+    knowledgeOrigin({ source: 'derived', sources: [{ name: 'README.md', truncated: false }, { name: 'AGENTS.md', truncated: true }] }),
+    'Taken from: README.md, AGENTS.md (shortened)',
+  );
+  assert.equal(knowledgeOrigin({ source: 'none' }), 'Nothing written about this project yet.');
+  assert.equal(knowledgeOrigin(undefined), '');
 });
 
 test('flow list texts', () => {

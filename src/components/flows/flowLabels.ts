@@ -1,4 +1,4 @@
-import type { Flow, FlowFinding, FlowState, FlowStep, FlowSummary } from './types';
+import type { Flow, FlowFinding, FlowKnowledgeFacts, FlowState, FlowStep, FlowSummary } from './types';
 
 export type Tone = 'done' | 'working' | 'waiting' | 'attention' | 'failed';
 
@@ -23,6 +23,16 @@ export const TONE_BORDER: Record<Tone, string> = {
 /** "1 reviewer" / "3 reviewers", "1 flow" / "0 flows". */
 export const plural = (count: number, one: string, many = `${one}s`): string =>
   `${count} ${count === 1 ? one : many}`;
+
+/** Where writers and reviewers get the project's background from, in one line; '' while unknown. */
+export function knowledgeOrigin(knowledge: FlowKnowledgeFacts | null | undefined): string {
+  if (knowledge?.source === 'PROJECT.md') return 'PROJECT.md';
+  if (knowledge?.source === 'derived') {
+    const names = (knowledge.sources ?? []).map((source) => `${source.name}${source.truncated ? ' (shortened)' : ''}`);
+    return `Taken from: ${names.join(', ')}`;
+  }
+  return knowledge?.source === 'none' ? 'Nothing written about this project yet.' : '';
+}
 
 /** The label and tone of one step, as on the approved Running screen. */
 export function stepLabel(step: Pick<FlowStep, 'role' | 'state'>, flowState: FlowState): { label: string; tone: Tone } {

@@ -2,18 +2,38 @@
 
 export type FlowProjectAgent = { sessionId: string; name: string; provider: string };
 
+/** Where the project's knowledge comes from: PROJECT.md, other files standing in for it, or nothing. */
+export type FlowKnowledgeFacts = {
+  path?: string;
+  exists?: boolean;
+  updatedAt?: string | null;
+  source?: 'PROJECT.md' | 'derived' | 'none';
+  sources?: { name: string; truncated: boolean }[];
+};
+
 export type FlowProject = {
   id: string;
   name: string;
   path: string;
   added?: boolean;
-  knowledge?: { path?: string; exists?: boolean; updatedAt?: string | null };
+  knowledge?: FlowKnowledgeFacts;
   agents: FlowProjectAgent[];
   flowCount: number;
   activeFlowCount?: number;
 };
 
-export type FlowKnowledge = { text: string; path?: string; exists?: boolean; updatedAt?: string | null };
+export type FlowKnowledge = FlowKnowledgeFacts & { text: string; derivedText?: string };
+
+/** An agent's proposal for PROJECT.md. */
+export type FlowKnowledgeDraft = {
+  draftId: string | null;
+  state: 'none' | 'working' | 'ready' | 'failed';
+  text: string | null;
+  error: string | null;
+  needs?: FlowNeeds | null;
+  sessionId: string | null;
+  agent: string | null;
+};
 
 export type FlowProviderOption = {
   provider: string;

@@ -60,6 +60,19 @@ router.put('/projects/:id/knowledge', asyncHandler(async (req: Request, res: Res
   res.json(createApiSuccessResponse(await flowsService.writeKnowledge(userIdOf(req), param(req, 'id'), bodyOf(req).text)));
 }));
 
+router.post('/projects/:id/knowledge/draft', asyncHandler(async (req: Request, res: Response) => {
+  res.status(202).json(createApiSuccessResponse(await flowsService.startKnowledgeDraft(ownerOf(req), param(req, 'id'), bodyOf(req).sessionId)));
+}));
+
+router.get('/projects/:id/knowledge/draft', asyncHandler(async (req: Request, res: Response) => {
+  res.json(createApiSuccessResponse(await flowsService.getKnowledgeDraft(userIdOf(req), param(req, 'id'))));
+}));
+
+router.delete('/projects/:id/knowledge/draft', asyncHandler(async (req: Request, res: Response) => {
+  flowsService.dismissKnowledgeDraft(userIdOf(req), param(req, 'id'));
+  res.json(createApiSuccessResponse({ removed: true }));
+}));
+
 router.get('/providers', asyncHandler(async (req: Request, res: Response) => {
   res.json(createApiSuccessResponse({ providers: await flowsService.listFreshProviders(userIdOf(req)) }));
 }));

@@ -79,7 +79,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 const isLocalFresh = (participant: FlowParticipant) =>
   participant.kind === 'fresh' && LOCAL_FRESH.some((entry) => entry.provider === participant.provider);
 
-function inOwnerContext<T>(flow: FlowRecord, fn: () => T): T {
+function inOwnerContext<T>(flow: Pick<FlowRecord, 'owner'>, fn: () => T): T {
   return runWithUserContext(flow.owner.agentAllowRaw, fn, flow.owner.linuxUser, flow.owner.agentDenyRaw);
 }
 
@@ -101,7 +101,8 @@ function describePermission(frame: AnyRecord): FlowStepNeeds {
  * Reads the frames of ONE turn and settles when its `complete` arrives. Shared
  * by both send paths: the frames are the same normalized chat frames.
  */
-function createTurnReader(
+/** Reads one participant turn from its frames. Used in this file, and by the turn reader tests. */
+export function createTurnReader(
   hooks: FlowTurnHooks,
   settle: (outcome: FlowTurnOutcome) => void,
   isStillWorking: () => Promise<boolean | null> = async () => false,
@@ -110,7 +111,8 @@ function createTurnReader(
   const texts: string[] = [];
   let deltas = '';
   let lastError = '';
-  let waitingOnPerson = false;
+  /** Permission requests nobody has answered yet. */
+  const openRequests = new Set<string>();
   let settled = false;
   let idleTimer: NodeJS.Timeout | null = null;
 
@@ -150,13 +152,18 @@ function createTurnReader(
       lastFrameAt = Date.now();
       armIdle();
       if (kind === 'permission_request') {
-        waitingOnPerson = true;
+        openRequests.add(String(frame.requestId ?? ''));
         hooks.onNeeds(describePermission(frame));
         return;
       }
-      if (waitingOnPerson && kind !== 'status' && kind !== 'error') {
-        waitingOnPerson = false;
-        hooks.onCleared();
+      if (openRequests.size > 0 && kind !== 'status' && kind !== 'error') {
+        // Tools can run side by side: one that ends says nothing about another
+        // that still waits. Every type but Claude reports an answered request;
+        // for Claude the next frame of the turn has to do.
+        openRequests.delete(kind === 'permission_cancelled' ? String(frame.requestId ?? '') : '');
+        const wentOn = kind === 'complete' || kind === 'stream_delta' || (kind === 'text' && frame.role !== 'user');
+        if (kind !== 'permission_cancelled' && (wentOn || frame.provider === 'claude')) openRequests.clear();
+        if (openRequests.size === 0) hooks.onCleared();
       }
       if (kind === 'text' && frame.role !== 'user' && typeof frame.content === 'string') {
         texts.push(frame.content);
@@ -190,7 +197,7 @@ async function waitUntilIdle(sessionId: string): Promise<void> {
   }
 }
 
-function runLiveTurn(flow: FlowRecord, participant: FlowParticipant, prompt: string, hooks: FlowTurnHooks): Promise<FlowTurnOutcome> {
+function runLiveTurn(flow: Pick<FlowRecord, 'owner'>, participant: FlowParticipant, prompt: string, hooks: FlowTurnHooks): Promise<FlowTurnOutcome> {
   const sessionId = participant.sessionId ?? '';
   return new Promise<FlowTurnOutcome>((resolve) => {
     // The engines drop a writer whose socket is no longer open, so the collector
@@ -230,6 +237,12 @@ function runLiveTurn(flow: FlowRecord, participant: FlowParticipant, prompt: str
       }
     })();
   });
+}
+
+/** Used by the flows service for a turn outside a flow: one prompt in an existing agent's normal chat. */
+export function runAgentTurn(owner: FlowRecord['owner'], sessionId: string, prompt: string, hooks: FlowTurnHooks): Promise<FlowTurnOutcome> {
+  const participant: FlowParticipant = { kind: 'agent', provider: '', model: null, name: '', sessionId, sameProject: true };
+  return inOwnerContext({ owner }, () => runLiveTurn({ owner }, participant, prompt, hooks));
 }
 
 function runLocalTurn(flow: FlowRecord, participant: FlowParticipant, role: 'writer' | 'reviewer', prompt: string, hooks: FlowTurnHooks): Promise<FlowTurnOutcome> {

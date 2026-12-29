@@ -8,6 +8,7 @@ import {
   overwriteFileAsUser,
   ownerForPath,
   readFileAsUser,
+  readRegularFilesAsUser,
 } from '@/services/user-fs.js';
 
 /**
@@ -32,6 +33,30 @@ export const flowFiles = {
     } catch {
       return null;
     }
+  },
+
+  /**
+   * The first `limit` bytes of each named file directly in a folder. Only
+   * regular files: a link could lead out of the project. Never throws.
+   */
+  async readRegular(dir: string, names: string[], limit: number): Promise<Array<{ name: string; bytes: Buffer }>> {
+    const owner = ownerForPath(dir);
+    if (owner) return readRegularFilesAsUser(owner, dir, names, limit).catch(() => []);
+    const found: Array<{ name: string; bytes: Buffer }> = [];
+    for (const name of names) {
+      let fd: number | null = null;
+      try {
+        fd = fs.openSync(path.join(dir, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+        if (!fs.fstatSync(fd).isFile()) continue;
+        const buffer = Buffer.alloc(limit);
+        found.push({ name, bytes: buffer.subarray(0, fs.readSync(fd, buffer, 0, limit, 0)) });
+      } catch {
+        // Missing, a link, or not readable: not a source.
+      } finally {
+        if (fd !== null) fs.closeSync(fd);
+      }
+    }
+    return found;
   },
 
   /** Writes a text file, creating its folder. Throws with the reason when the owner cannot write there. */

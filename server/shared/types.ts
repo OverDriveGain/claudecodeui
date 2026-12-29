@@ -1458,6 +1458,24 @@ export type FlowFreshProvider = {
  * turn has ended; `openFresh` creates the session of a fresh participant and
  * returns its id; `closeFresh` releases whatever `openFresh` started.
  */
+/** One file a derived project knowledge was taken from. */
+export type FlowKnowledgeSource = { name: string; truncated: boolean };
+
+/** An agent's proposal for PROJECT.md; `none` = nobody was asked, or it was dismissed or saved. */
+export type FlowKnowledgeDraft = {
+  draftId: string | null;
+  state: 'none' | 'working' | 'ready' | 'failed';
+  text: string | null;
+  error: string | null;
+  /** Set while the agent waits for a permission or an answer in its chat. */
+  needs: FlowStepNeeds | null;
+  sessionId: string | null;
+  /** The agent's name. */
+  agent: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+};
+
 export type FlowDrivers = {
   openFresh(flow: FlowRecord, participant: FlowParticipant, role: 'writer' | 'reviewer', index: number): Promise<string>;
   closeFresh(flow: FlowRecord, participant: FlowParticipant): Promise<void>;

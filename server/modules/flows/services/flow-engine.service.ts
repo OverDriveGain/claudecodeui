@@ -16,6 +16,7 @@ import {
 } from '@/modules/flows/services/flow-text.service.js';
 import { isTenantSessionId } from '@/modules/flows/services/flow-tenant.service.js';
 import type { flowFiles } from '@/modules/flows/services/flow-files.service.js';
+import { readProjectKnowledge } from '@/modules/flows/services/flow-knowledge.service.js';
 import type { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import type {
   FlowDrivers,
@@ -162,14 +163,15 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
   }
 
   async function promptContext(flow: FlowRecord) {
-    const knowledgePath = path.join(flow.projectPath, 'PROJECT.md');
+    const knowledge = await readProjectKnowledge(flow.projectPath, files);
     return {
       projectName: flow.projectName,
       projectPath: flow.projectPath,
       documentPath: flow.documentPath,
       task: flow.task,
-      knowledgePath,
-      knowledgeText: await files.read(knowledgePath),
+      knowledgePath: knowledge.path,
+      knowledgeText: knowledge.source === 'PROJECT.md' ? knowledge.text : null,
+      derived: knowledge.source === 'derived' ? { text: knowledge.derivedText, sources: knowledge.sources } : null,
     };
   }
 

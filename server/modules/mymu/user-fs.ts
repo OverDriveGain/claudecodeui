@@ -370,6 +370,30 @@ export async function readFileRangeAsUser(user: string, filePath: string, start:
   return runAsUser(user, ['python3', '-c', READ_RANGE_SRC, filePath, String(start), String(length)]);
 }
 
+const READ_REGULAR_SRC = `
+import base64, json, os, stat, sys
+folder, limit, found = sys.argv[1], int(sys.argv[2]), []
+for name in sys.argv[3:]:
+    try:
+        fd = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        continue
+    with os.fdopen(fd, 'rb') as f:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            found.append([name, base64.b64encode(f.read(limit)).decode()])
+print(json.dumps(found))
+`;
+
+/**
+ * The first `limit` bytes of each named regular file directly in `dir`, as the
+ * owning user; missing files, links and anything else are left out. One process
+ * for all of them. Consumer: the flows module (project knowledge).
+ */
+export async function readRegularFilesAsUser(user: string, dir: string, names: string[], limit: number): Promise<Array<{ name: string; bytes: Buffer }>> {
+  const out = String(await runAsUser(user, ['python3', '-I', '-c', READ_REGULAR_SRC, dir, String(limit), ...names]));
+  return (JSON.parse(out) as Array<[string, string]>).map(([name, data]) => ({ name, bytes: Buffer.from(data, 'base64') }));
+}
+
 /** Does the path exist for the owning user? */
 export async function existsAsUser(user: string, filePath: string): Promise<boolean> {
   try {
