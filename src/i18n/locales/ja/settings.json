@@ -388,7 +388,7 @@
       "modes": {
         "default": {
           "title": "デフォルト",
-          "description": "信頼されたコマンド（ls、cat、grep、git statusなど）のみ自動実行。その他のコマンドはスキップ。ワークスペースへの書き込みは可能。"
+          "description": "すべてのコマンドが確認なしで実行されます。変更できるのはプロジェクトフォルダーと一時フォルダー内のファイルだけで、インターネットには接続できません。自分の Codex ルールで常に許可したコマンドには、この制限がかかりません。「編集を許可」と同じです。"
         },
         "acceptEdits": {
           "title": "編集を許可",
@@ -401,7 +401,7 @@
       },
       "technicalDetails": "技術的な詳細",
       "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=untrusted。信頼されたコマンド: cat, cd, grep, head, ls, pwd, tail, git status/log/diff/show, find（-execなし）など。",
+        "default": "sandboxMode=workspace-write, approvalPolicy=on-request.",
         "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never。すべてのコマンドがプロジェクトディレクトリ内で自動実行。",
         "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never。完全なシステムアクセス。信頼された環境でのみ使用してください。",
         "overrideNote": "チャットインターフェースのモードボタンを使用してセッションごとに上書きできます。"

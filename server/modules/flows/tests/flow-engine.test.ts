@@ -6,7 +6,8 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
 import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
-import { parseAntigravityModels, parseCodexModels, parseOpencodeModels } from '@/modules/flows/services/flow-models.service.js';
+import { parseAntigravityModels, parseOpencodeModels } from '@/modules/flows/services/flow-models.service.js';
+import { parseCodexCatalog } from '@/modules/providers/index.js';
 import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
 import { parseFindings, parseFixReport, plainError, slugify, titleFromTask } from '@/modules/flows/services/flow-text.service.js';
@@ -388,11 +389,14 @@ test('project names are readable and unique: a hidden home-base folder takes its
 });
 
 test('model lists are read from each program\'s own answer', () => {
-  assert.deepEqual(parseCodexModels([
+  assert.deepEqual(parseCodexCatalog([
     '{"id":1,"result":{}}',
-    '{"id":2,"result":{"data":[{"model":"a","displayName":"A"},{"model":"b","displayName":"B","isDefault":true},{"model":"c","hidden":true}]}}',
-  ].join('\n')), { models: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], defaultModel: 'b' });
-  assert.equal(parseCodexModels('{"id":2,"error":{"message":"no"}}'), null);
+    '{"id":2,"result":{"data":[{"model":"a","displayName":"A","defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]},{"model":"b","displayName":"B","isDefault":true},{"model":"c","hidden":true}]}}',
+  ].join('\n')), {
+    OPTIONS: [{ value: 'a', label: 'A', effort: { default: 'low', values: [{ value: 'low' }, { value: 'high' }] } }, { value: 'b', label: 'B' }],
+    DEFAULT: 'b',
+  });
+  assert.equal(parseCodexCatalog('{"id":2,"error":{"message":"no"}}'), null);
 
   const entry = (id: string, cost: number, released: string, status = 'active') =>
     `${id}\n${JSON.stringify({ name: id.toUpperCase(), status, release_date: released, cost: { output: cost } }, null, 2)}\n`;

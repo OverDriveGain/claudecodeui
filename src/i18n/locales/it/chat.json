@@ -94,6 +94,7 @@
       "plan": "Modalità piano"
     },
     "descriptions": {
+      "codexDefault": "Ogni comando viene eseguito senza chiedere. I comandi possono modificare solo i file nella cartella del progetto e nelle cartelle temporanee e non hanno accesso a Internet. I comandi sempre consentiti nelle tue regole Codex vengono eseguiti senza questi limiti. Uguale ad “Accetta modifiche”.",
       "default": "Solo i comandi attendibili (ls, cat, grep, git status, ecc.) vengono eseguiti automaticamente. Gli altri comandi vengono saltati. Può scrivere nell'area di lavoro.",
       "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
       "acceptEdits": "Tutti i comandi vengono eseguiti automaticamente nell'area di lavoro. Modalità completamente automatica con esecuzione sandboxed.",

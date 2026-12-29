@@ -216,9 +216,12 @@ function mapPermissionModeToCodexOptions(permissionMode) {
       };
     case 'default':
     default:
+      // Nobody can answer an approval question in this kind of run, and Codex
+      // never asks one: every command runs, inside the sandbox. 'on-request'
+      // is the name that current versions accept ('untrusted' was removed).
       return {
         sandboxMode: 'workspace-write',
-        approvalPolicy: 'untrusted'
+        approvalPolicy: 'on-request'
       };
   }
 }
@@ -270,10 +273,7 @@ export async function queryCodex(command, options = {}, ws, context) {
   const sessionKey = () => sessionId || capturedSessionId || null;
 
   try {
-    // Current Codex versions refuse to start with the 'untrusted' policy, and
-    // what replaced it lets more commands run unasked. A default-mode session
-    // therefore stays on the program shipped with the SDK.
-    const program = approvalPolicy === 'untrusted' ? null : await resolveCodexProgram();
+    const program = await resolveCodexProgram();
     codex = new Codex(program ? { codexPathOverride: program } : {});
 
     const threadOptions = {

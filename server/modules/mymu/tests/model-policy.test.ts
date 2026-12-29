@@ -9,6 +9,12 @@ test('block-list parsing and matching', () => {
   assert.equal(isModelBlocked('Opus', deny), true);
   assert.equal(isModelBlocked('sonnet', deny), false);
   assert.equal(isModelBlocked('', deny), false);
+  // Combined picks run a blocked model, so they are blocked with it.
+  assert.equal(isModelBlocked('best', deny), true);
+  assert.equal(isModelBlocked('best', ['fable']), true);
+  assert.equal(isModelBlocked('opusplan', ['opus']), true);
+  assert.equal(isModelBlocked('opusplan', ['fable']), false);
+  assert.equal(isModelBlocked('best', ['haiku']), false);
 });
 
 test("the model a live agent already runs is not the user's pick", () => {

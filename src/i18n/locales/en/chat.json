@@ -98,6 +98,7 @@
       "plan": "Plan Mode"
     },
     "descriptions": {
+      "codexDefault": "Every command runs without asking. Commands can change files only in the project folder and temporary folders, and have no internet access. Commands you always allow in your own Codex rules run without these limits. Same as Accept Edits.",
       "default": "Only trusted commands (ls, cat, grep, git status, etc.) run automatically. Other commands are skipped. Can write to workspace.",
       "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
       "acceptEdits": "All commands run automatically within the workspace. Full auto mode with sandboxed execution.",

@@ -388,7 +388,7 @@
       "modes": {
         "default": {
           "title": "Standard",
-          "description": "Nur vertrauenswürdige Befehle (ls, cat, grep, git status usw.) werden automatisch ausgeführt. Andere Befehle werden übersprungen. Kann in den Arbeitsbereich schreiben."
+          "description": "Jeder Befehl läuft ohne Nachfrage. Befehle können nur Dateien im Projektordner und in temporären Ordnern ändern und haben keinen Internetzugang. Befehle, die du in deinen eigenen Codex-Regeln immer erlaubst, laufen ohne diese Grenzen. Entspricht „Bearbeitungen akzeptieren“."
         },
         "acceptEdits": {
           "title": "Bearbeitungen akzeptieren",
@@ -401,7 +401,7 @@
       },
       "technicalDetails": "Technische Details",
       "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=untrusted. Vertrauenswürdige Befehle: cat, cd, grep, head, ls, pwd, tail, git status/log/diff/show, find (ohne -exec) usw.",
+        "default": "sandboxMode=workspace-write, approvalPolicy=on-request.",
         "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never. Alle Befehle werden automatisch innerhalb des Projektverzeichnisses ausgeführt.",
         "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never. Vollständiger Systemzugriff, nur in vertrauenswürdigen Umgebungen verwenden.",
         "overrideNote": "Du kannst dies pro Sitzung über die Modusschaltfläche in der Chat-Oberfläche überschreiben."

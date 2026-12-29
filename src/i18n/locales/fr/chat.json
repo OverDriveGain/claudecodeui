@@ -95,6 +95,7 @@
       "plan": "Mode planification"
     },
     "descriptions": {
+      "codexDefault": "Toutes les commandes s'exécutent sans demander. Elles ne peuvent modifier que les fichiers du dossier du projet et des dossiers temporaires, et n'ont pas accès à Internet. Les commandes toujours autorisées dans vos propres règles Codex s'exécutent sans ces limites. Identique à « Accepter les modifications ».",
       "default": "Seules les commandes de confiance (ls, cat, grep, git status, etc.) s'exécutent automatiquement. Les autres commandes sont ignorées. Peut écrire dans l'espace de travail.",
       "auto": "Un classifieur de modèle décide pour chaque appel d'outil d'approuver ou refuser. Mode mains libres, mais plus sûr que le contournement — des refus peuvent toujours se produire.",
       "acceptEdits": "Toutes les commandes s'exécutent automatiquement dans l'espace de travail. Mode entièrement automatique avec exécution sandboxée.",

@@ -2,6 +2,16 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.61] — MyMu (2026-12-29)
+
+### Changed
+- **Codex chats offer the models the account can really run**, read from Codex itself, with its newest as the default. The fixed list named models the account no longer has.
+- All Codex chats run on the newest installed Codex, the default permission mode included.
+- The Codex default mode now says what it does: every command runs without asking, inside the sandbox. The old text said other commands were skipped, which was not true.
+
+### Fixed
+- A user blocked from Opus or Fable could still pick Claude's `best` or `opusplan`, which run those models. Both are now hidden and refused with them.
+
 ## [1.37.60] — MyMu (2026-12-29)
 
 ### Changed

@@ -76,6 +76,8 @@ interface ComposerPermissionMenuProps {
   permissionModes: (PermissionMode | string)[];
   onSelectPermissionMode: (mode: PermissionMode | string) => void;
   providerLabel: string;
+  /** A Codex chat the server runs itself: its default mode behaves unlike the other providers'. */
+  isLocalCodex?: boolean;
 }
 
 export default function ComposerPermissionMenu({
@@ -83,6 +85,7 @@ export default function ComposerPermissionMenu({
   permissionModes,
   onSelectPermissionMode,
   providerLabel,
+  isLocalCodex = false,
 }: ComposerPermissionMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
@@ -129,7 +132,7 @@ export default function ComposerPermissionMenu({
                 key={mode}
                 icon={<ModeIcon className="h-4 w-4" />}
                 label={t(`codex.modes.${mode}`, { defaultValue: mode })}
-                description={t(`codex.descriptions.${mode}`, { defaultValue: '' }) || undefined}
+                description={t(`codex.descriptions.${isLocalCodex && mode === 'default' ? 'codexDefault' : mode}`, { defaultValue: '' }) || undefined}
                 isSelected={mode === permissionMode}
                 onSelect={() => {
                   onSelectPermissionMode(mode);

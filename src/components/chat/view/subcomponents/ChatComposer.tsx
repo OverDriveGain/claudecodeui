@@ -480,6 +480,7 @@ export default function ChatComposer({
               permissionModes={availablePermissionModes}
               onSelectPermissionMode={onSelectPermissionMode}
               providerLabel={providerLabel}
+              isLocalCodex={activityProvider === 'codex' && !activitySessionId?.startsWith('cxs_')}
             />
 
             {/* MYMU: mic sits next to send, claude.ai-style. */}

@@ -94,6 +94,7 @@
       "plan": "Plan Modu"
     },
     "descriptions": {
+      "codexDefault": "Her komut sormadan çalışır. Komutlar yalnızca proje klasöründeki ve geçici klasörlerdeki dosyaları değiştirebilir, internete erişemez. Kendi Codex kurallarınızda her zaman izin verdiğiniz komutlar bu sınırlar olmadan çalışır. “Düzenlemeleri Kabul Et” ile aynıdır.",
       "default": "Sadece güvenilir komutlar (ls, cat, grep, git status, vb.) otomatik çalışır. Diğer komutlar atlanır. Çalışma alanına yazabilir.",
       "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
       "acceptEdits": "Tüm komutlar çalışma alanı içinde otomatik çalışır. Sandbox'lu çalıştırma ile tam otomatik mod.",

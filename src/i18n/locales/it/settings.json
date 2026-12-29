@@ -388,7 +388,7 @@
       "modes": {
         "default": {
           "title": "Predefinito",
-          "description": "Solo i comandi attendibili (ls, cat, grep, git status, ecc.) vengono eseguiti automaticamente. Gli altri comandi vengono saltati. Può scrivere nell'area di lavoro."
+          "description": "Ogni comando viene eseguito senza chiedere. I comandi possono modificare solo i file nella cartella del progetto e nelle cartelle temporanee e non hanno accesso a Internet. I comandi sempre consentiti nelle tue regole Codex vengono eseguiti senza questi limiti. Uguale ad “Accetta modifiche”."
         },
         "acceptEdits": {
           "title": "Accetta modifiche",
@@ -401,7 +401,7 @@
       },
       "technicalDetails": "Dettagli tecnici",
       "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=untrusted. Comandi attendibili: cat, cd, grep, head, ls, pwd, tail, git status/log/diff/show, find (senza -exec), ecc.",
+        "default": "sandboxMode=workspace-write, approvalPolicy=on-request.",
         "acceptEdits": "sandboxMode=workspace-write, approvalPolicy=never. Tutti i comandi vengono auto-eseguiti nella directory del progetto.",
         "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never. Accesso completo al sistema, usa solo in ambienti attendibili.",
         "overrideNote": "Puoi sovrascrivere questa impostazione per sessione usando il pulsante modalità nell'interfaccia chat."

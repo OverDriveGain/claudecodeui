@@ -40,12 +40,12 @@ function bundledProgram(): string | null {
 }
 
 /**
- * The Codex program local sessions run on (default-mode chats excepted, see the runtime): the newest of the one shipped with
+ * The Codex program local sessions run on: the newest of the one shipped with
  * the SDK and the ones the server's user installed. It matters because OpenAI
  * offers an account only the models its Codex VERSION supports — an older
  * program is refused the current models. Null = nothing better than the SDK's
- * own lookup. Consumers: the Codex runtime (what a turn runs on) and the flows
- * module (whose model list has to come from that same program).
+ * own lookup. Consumers: the Codex runtime (what a turn runs on), and the Codex model
+ * adapter and the flows module, whose lists have to come from that same program.
  */
 export async function resolveCodexProgram(): Promise<string | null> {
   if (cached && Date.now() - cached.at < TTL_MS) return cached.path;

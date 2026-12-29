@@ -27,10 +27,6 @@ setFlowBroadcaster((flow) => engine.toWire(flow, false));
 
 type OwnerContext = FlowRecord['owner'];
 
-// Claude's `best` means Fable or Opus: with either one blocked it would be a way around the block.
-const isBlockedPick = (model: string, deny: string[]): boolean => isModelBlocked(model, deny)
-  || (model === 'best' && (isModelBlocked('fable', deny) || isModelBlocked('opus', deny)));
-
 /**
  * The fresh types for one user, without the models that user's block-list
  * hides — the same per-user rule the chat applies, so a flow is not a way
@@ -41,8 +37,8 @@ async function freshProvidersFor(userId: string | number | null) {
   const providers = await listFreshProviders();
   if (deny.length === 0) return providers;
   return providers.map((entry) => {
-    const models = entry.models.filter((model) => !isBlockedPick(model.value, deny));
-    const defaultBlocked = entry.defaultModel ? isBlockedPick(entry.defaultModel, deny) : false;
+    const models = entry.models.filter((model) => !isModelBlocked(model.value, deny));
+    const defaultBlocked = entry.defaultModel ? isModelBlocked(entry.defaultModel, deny) : false;
     return { ...entry, models, defaultModel: defaultBlocked ? (models[0]?.value ?? null) : entry.defaultModel };
   });
 }

@@ -22,6 +22,10 @@ export { agentHandoverService } from './services/agent-handover.service.js';
 
 // resolveCodexProgram: used by the flows module to ask the Codex that runs local sessions which models it offers.
 export { resolveCodexProgram } from './list/codex/codex-program.js';
+// askProgram, readCodexCatalog: used by the flows module to read the model lists of a fresh session's program.
+export { askProgram, readCodexCatalog } from './list/codex/codex-catalog.js';
+// parseCodexCatalog: used by the flows tests.
+export { parseCodexCatalog } from './list/codex/codex-catalog.js';
 
 // sessionsService: used by the flows module to create the project session of a fresh flow participant and resolve its provider id.
 export { sessionsService } from './services/sessions.service.js';

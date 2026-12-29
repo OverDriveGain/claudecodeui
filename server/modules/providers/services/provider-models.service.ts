@@ -168,7 +168,10 @@ const mergeProviderModels = (
   return {
     OPTIONS: [
       ...predefined.OPTIONS.map((option) => ({ ...option, isCustom: false })),
-      ...custom.map(toCustomProviderModelOption),
+      // A custom row the provider meanwhile lists itself would show twice.
+      ...custom
+        .filter((record) => !predefined.OPTIONS.some((option) => option.value === record.modelId))
+        .map(toCustomProviderModelOption),
     ],
     DEFAULT: predefined.DEFAULT,
   };

@@ -44,12 +44,19 @@ export function effectiveModelDeny(user: ModelPolicyUser | null | undefined): st
   return parseModelDeny(user.model_deny);
 }
 
-/** Whether `model` is on the given block-list (case-insensitive exact match). */
+// Claude's combined picks and the models they stand for: with one of those
+// blocked, the combined pick would be a way around the block.
+const COMBINED_PICKS: Record<string, string[]> = { best: ['fable', 'opus'], opusplan: ['opus'] };
+
+/**
+ * Whether `model` is on the given block-list (case-insensitive exact match), or
+ * is a combined pick (`best`, `opusplan`) that can run a blocked model.
+ */
 export function isModelBlocked(model: string | null | undefined, deny: string[]): boolean {
   if (deny.length === 0) return false;
   const normalized = typeof model === 'string' ? model.trim().toLowerCase() : '';
   if (!normalized) return false;
-  return deny.includes(normalized);
+  return deny.includes(normalized) || (COMBINED_PICKS[normalized] ?? []).some((name) => deny.includes(name));
 }
 
 /** What a live agent reports it runs (GET active-model), as the policy needs it. */

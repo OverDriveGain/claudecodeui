@@ -94,6 +94,7 @@
       "plan": "プランモード"
     },
     "descriptions": {
+      "codexDefault": "すべてのコマンドが確認なしで実行されます。変更できるのはプロジェクトフォルダーと一時フォルダー内のファイルだけで、インターネットには接続できません。自分の Codex ルールで常に許可したコマンドには、この制限がかかりません。「編集を許可」と同じです。",
       "default": "信頼されたコマンド（ls、cat、grep、git statusなど）のみ自動実行。その他のコマンドはスキップ。ワークスペースへの書き込みは可能。",
       "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
       "acceptEdits": "ワークスペース内ですべてのコマンドを自動実行。サンドボックス環境での完全自動モード。",

@@ -94,6 +94,7 @@
       "plan": "Planungsmodus"
     },
     "descriptions": {
+      "codexDefault": "Jeder Befehl läuft ohne Nachfrage. Befehle können nur Dateien im Projektordner und in temporären Ordnern ändern und haben keinen Internetzugang. Befehle, die du in deinen eigenen Codex-Regeln immer erlaubst, laufen ohne diese Grenzen. Entspricht „Bearbeitungen akzeptieren“.",
       "default": "Nur vertrauenswürdige Befehle (ls, cat, grep, git status usw.) werden automatisch ausgeführt. Andere Befehle werden übersprungen. Kann in den Arbeitsbereich schreiben.",
       "auto": "A model classifier decides per tool call whether to approve or deny. Hands-off, but safer than Bypass — denials still happen.",
       "acceptEdits": "Alle Befehle werden automatisch innerhalb des Arbeitsbereichs ausgeführt. Vollautomatischer Modus mit isolierter Ausführung.",
