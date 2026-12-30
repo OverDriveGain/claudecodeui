@@ -2,7 +2,7 @@
 // Load environment variables before other imports execute.
 import './load-env.js';
 // MYMU: MyMu-owned module (version endpoint, deployment policy)
-import { mymuRoutes } from './modules/mymu/index.js';
+import { createMymuRoutes } from './modules/mymu/index.js';
 import { agentIdentityRoutes } from './modules/agent-identity/index.js';
 import fs, { promises as fsPromises } from 'fs';
 import path from 'path';
@@ -277,7 +277,7 @@ app.use('/api', validateApiKey);
 app.use('/api/auth', authRoutes);
 
 // MYMU: MyMu module routes (/api/version — unauthenticated by design, see module)
-app.use('/api', mymuRoutes);
+app.use('/api', createMymuRoutes(authenticateToken));
 
 // File Tree API Routes (protected)
 // MYMU: remote/local file routes + federation + delivered files (FORK.md F1/F4)

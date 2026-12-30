@@ -238,7 +238,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
 
   // A send that can't reach its socket must FAIL LOUDLY in the chat: the
   // composer flips its loader on optimistically, so a silently dropped frame
-  // reads as "working" forever (bti-all ping case — peer socket down on a
+  // reads as "working" forever (acme2-all ping case — peer socket down on a
   // flaky uplink). Synthesize the same error+complete frames the server would
   // send, scoped to the addressed session, so the error bubble shows and the
   // loader clears.

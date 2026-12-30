@@ -5,7 +5,7 @@ file is the maintenance contract: these features are what we defend on every
 upstream pull — nothing more. Everything else in the tree is upstream's and
 gets replaced wholesale by pulls.
 
-Decided by Manar, 2026-07-31, after the re-fork onto upstream `c2408f0`
+Decided 2026-07-31, after the re-fork onto upstream `c2408f0`
 (v1.37.0). Upstream independently converged on most of our old fork's chat
 features (standard protocol, asset attachments, activity indicator, token UI,
 realtime deltas), so those are **inherited, not maintained** anymore.
@@ -84,7 +84,7 @@ remote agents' files, sudo-aware cross-user reads, 200MB attachment caps.
 
 ### F6 — Error feedback (cross-cutting)
 Every MyMu feature surfaces a specific failure reason — never "[object Object]",
-never a blank, never a silent drop. Decided by Manar 2026-08-12.
+never a blank, never a silent drop. Decided 2026-08-12.
 - **MyMu-owned** (merge-clean): `src/utils/readError.ts` (`errorText` /
   `pickErrorMessage` / `readErrorResponse` — normalize ANY backend shape, the
   structured envelope `{ error:{ message } }` OR flat `{ error }` OR a dead
@@ -226,6 +226,32 @@ The web chat treats a live agent as what it is, not as a Claude session.
   (cx-client); `live-harness.service.ts` `getModels(harness, sessionId)`.
 - **Rule**: `/api/projects` keeps reporting live-agent rows as
   `provider: claude` (the app relies on it); clients resolve by id prefix.
+
+### F12 — Live Antigravity agents (added 2026-12-28, shipped in 1.37.56)
+Sixth live harness: Google's `agy acp` behind a small broker, same contract as
+F7/F9. **MyMu-owned**: `server/remote-control/ag-client.js`,
+`scripts/antigravity-agent-broker.mjs`, `scripts/ag-agent-launch.sh`.
+Env: `AG_REGISTRY_DIR` (default `~/.cloudcli/antigravity-agents`),
+`AG_EVENTS_CACHE_DIR`, `AG_BROKER_SCRIPT`, `AGY_BIN` (default
+`~/.local/bin/agy`, then PATH). Without `agy` nothing changes.
+
+### F13 — Flows (added 2026-12-28, shipped in 1.37.57)
+A project is a folder with a `PROJECT.md`; a flow has one writer and several
+reviewers and stops for a person's approval.
+- **MyMu-owned**: `server/modules/flows/`, `src/components/flows/`; touchpoints:
+  `server/index.ts` (mount), `App.tsx`/`AppContent.tsx` (route),
+  `SidebarContent.tsx` (list on top of the Projects tab).
+- **Needs no live agents.** Participants are fresh sessions, ordinary chat
+  sessions of the project, or live agents where a server has them. Projects are
+  added by hand (the page suggests folders known from chats) and, with live
+  agents, also come from their working folders.
+- **Who a fresh session runs as**: the server's own user. Only an account that
+  maps to another Linux user (F3) gets sessions as that user, through the F3
+  sudo rule; if that is not possible it is refused, never run as the server.
+- Env, all optional: `FLOWS_DATA_DIR` (default `~/.cloudcli/flows`);
+  `FLOWS_CLAUDE_CONFIG_DIR`, for F3 servers whose users keep Claude's sign-in
+  elsewhere: a folder inside each user's home, tried before the user's
+  `CLAUDE_CONFIG_DIR` and `~/.claude`.
 
 ## Conversation send/receive: what we touch (and nothing else)
 1. Relay detour in the chat gateway for `cse_` sessions (F1).

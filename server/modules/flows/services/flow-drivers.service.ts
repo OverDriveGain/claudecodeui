@@ -76,8 +76,10 @@ export function setFlowRelayDependencies(dependencies: RelayDependencies): void 
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref?.(); });
-const isLocalFresh = (participant: FlowParticipant) =>
-  participant.kind === 'fresh' && LOCAL_FRESH.some((entry) => entry.provider === participant.provider);
+/** Providers whose sessions this server runs itself, turn by turn. Consumer: flows service. */
+export const isLocalProvider = (provider: string) => LOCAL_FRESH.some((entry) => entry.provider === provider);
+const isLocalSession = (participant: FlowParticipant) =>
+  participant.kind !== 'agent' && isLocalProvider(participant.provider);
 
 function inOwnerContext<T>(flow: Pick<FlowRecord, 'owner'>, fn: () => T): T {
   return runWithUserContext(flow.owner.agentAllowRaw, fn, flow.owner.linuxUser, flow.owner.agentDenyRaw);
@@ -305,7 +307,8 @@ function runLocalTurn(flow: FlowRecord, participant: FlowParticipant, role: 'wri
 const agRegistryDir = () => process.env.AG_REGISTRY_DIR || path.join(os.homedir(), '.cloudcli', 'antigravity-agents');
 const agBrokerScript = () => process.env.AG_BROKER_SCRIPT || path.join(process.cwd(), 'scripts', 'antigravity-agent-broker.mjs');
 function agBinary(): string | null {
-  const candidates = [process.env.AGY_BIN, path.join(os.homedir(), '.local', 'bin', 'agy')].filter(Boolean) as string[];
+  const onPath = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).map((folder) => path.join(folder, 'agy'));
+  const candidates = [process.env.AGY_BIN, path.join(os.homedir(), '.local', 'bin', 'agy'), ...onPath].filter(Boolean) as string[];
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
 }
 const agBrokerName = (flow: FlowRecord, participant: FlowParticipant) => {
@@ -359,7 +362,7 @@ export const flowDrivers: FlowDrivers = {
     // A tenant's fresh session runs as the tenant or not at all.
     if (tenantOf(flow)) return openTenantSession(flow, participant);
     if (participant.provider === 'antigravity') return openAntigravity(flow, participant, role);
-    if (!isLocalFresh(participant)) {
+    if (!isLocalSession(participant)) {
       throw new AppError(`A fresh ${participant.provider} session cannot be started on this server.`, { code: 'PROVIDER_NOT_AVAILABLE', statusCode: 409 });
     }
     const created = sessionsService.createAppSession(
@@ -386,7 +389,7 @@ export const flowDrivers: FlowDrivers = {
     if (participant.kind === 'fresh' && (tenantOf(flow) || isTenantSessionId(participant.sessionId))) {
       return runTenantTurn(flow, participant, role, prompt, hooks);
     }
-    return inOwnerContext(flow, () => (isLocalFresh(participant)
+    return inOwnerContext(flow, () => (isLocalSession(participant)
       ? runLocalTurn(flow, participant, role, prompt, hooks)
       : runLiveTurn(flow, participant, prompt, hooks)));
   },
@@ -398,7 +401,7 @@ export const flowDrivers: FlowDrivers = {
       stopTenantTurn(flow, participant);
       return;
     }
-    if (isLocalFresh(participant)) {
+    if (isLocalSession(participant)) {
       await providerRuntimeService.abort(participant.provider as LLMProvider, sessionId).catch(() => false);
       chatRunRegistry.completeRun(sessionId, { exitCode: 0, aborted: true });
       return;

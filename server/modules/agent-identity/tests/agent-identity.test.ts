@@ -24,7 +24,7 @@ const relayRows = [
   // An agent that does not publish.
   { id: 'cse_papers', title: 'papers', connection_status: 'connected', status: 'active', worker_status: 'idle', last_event_at: old, created_at: old },
   // A session the deployment policy hides by title.
-  { id: 'cse_denied', title: 'bti-secret', connection_status: 'connected', status: 'active', worker_status: 'idle', last_event_at: old, created_at: old },
+  { id: 'cse_denied', title: 'acme2-secret', connection_status: 'connected', status: 'active', worker_status: 'idle', last_event_at: old, created_at: old },
   // Two tenants' agents for the scoped-token cases.
   { id: 'cse_acme', title: 'acme-one', connection_status: 'connected', status: 'active', worker_status: 'idle', last_event_at: old, created_at: old },
   { id: 'cse_other', title: 'other-one', connection_status: 'connected', status: 'active', worker_status: 'idle', last_event_at: old, created_at: old },
@@ -68,8 +68,8 @@ before(async () => {
     process.env[`${engine}_REGISTRY_DIR`] = mkdtempSync(path.join(os.tmpdir(), `agent-identity-${engine}-`));
     process.env[`${engine}_EVENTS_CACHE_DIR`] = mkdtempSync(path.join(os.tmpdir(), `agent-identity-${engine}-ev-`));
   }
-  process.env.RC_AGENT_ALLOW = 'hmap,papers,bti-*,acme-*,other-*';
-  process.env.RC_AGENT_DENY = 'bti-*';
+  process.env.RC_AGENT_ALLOW = 'hmap,papers,acme2-*,acme-*,other-*';
+  process.env.RC_AGENT_DENY = 'acme2-*';
   process.env.RC_IDENTITY_TOKEN = 'secret-token';
   process.env.RC_IDENTITY_TOKENS_FILE = tokensFile;
   rc = await import('../../../services/rc.service.js');
@@ -101,7 +101,7 @@ const publish = (body: unknown, token = 'secret-token') =>
   });
 
 const binding = (name: string, sessionId: string) => ({
-  name, session_id: sessionId, local_session_id: 'u-1', pid: 4242, host: 'h', user: 'manar',
+  name, session_id: sessionId, local_session_id: 'u-1', pid: 4242, host: 'h', user: 'dev',
   cwd: '/tmp', connected: true, active: true, title: name, ts: Math.floor(Date.now() / 1000),
 });
 
@@ -170,7 +170,7 @@ test('a binding for an unknown session id is never applied', async () => {
 });
 
 test('capture policy applies to the bound name (deny still wins)', async () => {
-  await publish(binding('bti-leak', 'cse_papers'));
+  await publish(binding('acme2-leak', 'cse_papers'));
   const agents = await rc.listRemoteAgents({ force: true });
   assert.ok(!agents.some((a) => a.id === 'cse_papers'), 'denied by RC_AGENT_DENY under its bound name');
   assert.equal(await rc.isAgentCaptureAllowed('cse_papers'), false);

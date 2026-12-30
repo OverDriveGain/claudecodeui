@@ -43,6 +43,14 @@ router.post('/projects', asyncHandler(async (req: Request, res: Response) => {
   res.status(201).json(createApiSuccessResponse(await flowsService.addProject(userIdOf(req), body.path, body.name)));
 }));
 
+router.get('/projects/suggestions', asyncHandler(async (req: Request, res: Response) => {
+  res.json(createApiSuccessResponse({ folders: await flowsService.suggestProjects(userIdOf(req)) }));
+}));
+
+router.get('/projects/:id/sessions', asyncHandler(async (req: Request, res: Response) => {
+  res.json(createApiSuccessResponse({ sessions: await flowsService.listProjectSessions(userIdOf(req), param(req, 'id')) }));
+}));
+
 router.get('/projects/:id', asyncHandler(async (req: Request, res: Response) => {
   res.json(createApiSuccessResponse(await flowsService.getProject(userIdOf(req), param(req, 'id'))));
 }));

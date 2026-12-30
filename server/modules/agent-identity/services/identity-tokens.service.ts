@@ -11,7 +11,7 @@
 // File/inline format (a bare array of the same entries is also accepted):
 //
 //   { "tokens": [
-//       { "label": "bti",      "token": "<>=32 chars>", "names": ["bti-*"] },
+//       { "label": "acme2",      "token": "<>=32 chars>", "names": ["acme2-*"] },
 //       { "label": "omantech", "token": "<>=32 chars>", "names": ["omantech-*"] }
 //   ] }
 //

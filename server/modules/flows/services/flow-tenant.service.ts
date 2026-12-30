@@ -58,12 +58,14 @@ type TenantProbe = {
 };
 
 // Fixed text, no interpolation. A login shell, so the user's own PATH applies.
-// Agents of a user that keeps several Claude logins run on the shared one
-// (`~/.claude-accounts/shared`); a fresh session uses the same.
+// Claude's sign-in is looked for in FLOWS_CLAUDE_CONFIG_DIR (a folder inside each
+// user's home, for deployments that keep it elsewhere), then where the user's own
+// CLAUDE_CONFIG_DIR points, then in ~/.claude.
 const PROBE_SCRIPT = `
 c=$(command -v claude 2>/dev/null); echo "claude=$c"
 x=$(command -v codex 2>/dev/null); [ -z "$x" ] && [ -x "$HOME/.npm-global/bin/codex" ] && x="$HOME/.npm-global/bin/codex"; echo "codex=$x"
-if [ -f "$HOME/.claude-accounts/shared/.credentials.json" ]; then echo "claude_cfg=$HOME/.claude-accounts/shared"; echo "claude_cred=1";
+if [ -n "$FLOWS_CLAUDE_DIR" ] && [ -f "$HOME/$FLOWS_CLAUDE_DIR/.credentials.json" ]; then echo "claude_cfg=$HOME/$FLOWS_CLAUDE_DIR"; echo "claude_cred=1";
+elif [ -n "$CLAUDE_CONFIG_DIR" ] && [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then echo "claude_cfg=$CLAUDE_CONFIG_DIR"; echo "claude_cred=1";
 elif [ -f "$HOME/.claude/.credentials.json" ]; then echo "claude_cfg="; echo "claude_cred=1"; else echo "claude_cfg="; echo "claude_cred=0"; fi
 [ -f "$HOME/.codex/auth.json" ] && echo "codex_auth=1" || echo "codex_auth=0"
 o=$(command -v opencode 2>/dev/null); [ -z "$o" ] && [ -x "$HOME/.opencode/bin/opencode" ] && o="$HOME/.opencode/bin/opencode"; echo "opencode=$o"
@@ -71,6 +73,12 @@ g=$(command -v agy 2>/dev/null); [ -z "$g" ] && [ -x "$HOME/.local/bin/agy" ] &&
 [ -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified" ] && echo "agy_auth=1" || echo "agy_auth=0"
 echo "probe=done"
 `;
+
+/** The configured folder, relative to a home; anything that could leave the home is ignored. */
+function configuredClaudeDir(): string {
+  const value = (process.env.FLOWS_CLAUDE_CONFIG_DIR ?? '').trim();
+  return /^[\w.-]+(?:\/[\w.-]+)*$/.test(value) && !value.split('/').includes('..') ? value : '';
+}
 
 const probes = new Map<string, { at: number; probe: TenantProbe }>();
 const running = new Map<string, ChildProcess>();
@@ -106,7 +114,7 @@ function collect(child: ChildProcess, input: string | null): Promise<{ code: num
 async function probe(user: string): Promise<TenantProbe | null> {
   const cached = probes.get(user);
   if (cached && Date.now() - cached.at < PROBE_TTL_MS) return cached.probe;
-  const result = await collect(spawnAsUser(user, `/home/${user}`, ['bash', '-lc', PROBE_SCRIPT]), null);
+  const result = await collect(spawnAsUser(user, `/home/${user}`, ['bash', '-lc', PROBE_SCRIPT], { FLOWS_CLAUDE_DIR: configuredClaudeDir() }), null);
   const value = (key: string) => new RegExp(`^${key}=(.*)$`, 'm').exec(result.out)?.[1]?.trim() ?? '';
   const found: TenantProbe = {
     claude: value('claude') || null,

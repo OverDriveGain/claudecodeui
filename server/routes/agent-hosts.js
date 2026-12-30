@@ -6,7 +6,7 @@ const router = express.Router();
 
 // --- Agent → host assignments (deployment-global, admin-set) -----------------
 // Live agents never move machines, so which CCUI host an agent runs on is a
-// MANUAL assignment made in the agents view (Manar, 2026-07-26), not discovery.
+// MANUAL assignment made in the agents view (2026-07-26), not discovery.
 // The client uses the mapping to keep the assigned host's copy of the agent
 // (when logged into that host), which routes sends — and therefore file
 // landing — to the agent's real machine. `agentKey` is the same stable identity

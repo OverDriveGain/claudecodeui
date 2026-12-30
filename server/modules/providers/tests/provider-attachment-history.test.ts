@@ -32,8 +32,8 @@ test('claude history: base64 image blocks surface as user message images', () =>
   assert.equal(messages[0].role, 'user');
   assert.equal(messages[0].content, 'What is in this screenshot?');
   assert.deepEqual(messages[0].images, [
-    { data: 'data:image/png;base64,QUJD' },
-    { data: 'data:image/jpeg;base64,REVG' },
+    { name: 'image', data: 'data:image/png;base64,QUJD' },
+    { name: 'image', data: 'data:image/jpeg;base64,REVG' },
   ]);
 });
 
@@ -55,7 +55,7 @@ test('claude history: image-only user turns still produce a bubble', () => {
   assert.equal(messages.length, 1);
   assert.equal(messages[0].role, 'user');
   assert.equal(messages[0].content, '');
-  assert.deepEqual(messages[0].images, [{ data: 'data:image/png;base64,QUJD' }]);
+  assert.deepEqual(messages[0].images, [{ name: 'image', data: 'data:image/png;base64,QUJD' }]);
 });
 
 test('claude history: plain text user turns carry no images field', () => {

@@ -3,7 +3,7 @@
 import math, os
 from PIL import Image, ImageDraw
 
-SRC   = "/home/manar/Projects/claudecodeui/public/logo-512.png"
+SRC   = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo-512.png")
 OUT   = "/tmp/logo_spin/frames"
 SIZE  = 128          # final canvas px
 SS    = 4            # supersample factor

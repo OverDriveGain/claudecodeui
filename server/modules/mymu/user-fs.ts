@@ -12,7 +12,7 @@
 // Deployment prerequisite (only on hosts with foreign mapped users, e.g. box):
 //   /etc/sudoers.d/ccui-<service-user>-multiuser
 //   <service-user> ALL=(<user1>,<user2>,…) NOPASSWD: ALL
-// Hosts where every mapped user IS the service user (berlin, thinkpad) never
+// Hosts where every mapped user IS the service user never
 // invoke sudo — everything short-circuits to plain fs.
 
 import { execFile, execFileSync, spawn } from 'node:child_process';

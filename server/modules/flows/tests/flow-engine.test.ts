@@ -442,3 +442,20 @@ test('retrying a missing draft goes on with the document when it arrived in the 
   assert.ok(!turns.some((turn) => turn.participant.name === 'writer'), 'the writer is not asked again');
   assert.equal(flow.steps[1].state, 'working');
 });
+
+test('an ordinary chat session writes in its own conversation: nothing is opened or closed for it', async () => {
+  const engine = makeEngine();
+  const chat: FlowParticipant = { kind: 'session', provider: 'claude', model: null, name: 'My chat', sessionId: 'chat-1', sameProject: true };
+  const flow = await start(engine, [fresh('codex')], chat);
+  await tick();
+  assert.deepEqual(opened, []);
+  assert.equal(flow.steps[0].sessionId, 'chat-1');
+  assert.ok(engine.busyAgentSessions().has('chat-1'));
+  assert.ok(!engine.startedSessions().has('chat-1'));
+  await answer('My chat', ok('DRAFT WRITTEN'), () => fs.writeFileSync(flow.documentPath, 'draft'));
+  assert.equal(flow.steps[0].state, 'done');
+  assert.ok(engine.startedSessions().has(flow.reviewers[0].sessionId ?? ''), 'a session the flow opened is not offered again');
+  await engine.stop(flow.id, 1);
+  assert.ok(!closed.includes('My chat'));
+  assert.ok(!engine.busyAgentSessions().has('chat-1'));
+});

@@ -35,6 +35,9 @@ export type FlowKnowledgeDraft = {
   agent: string | null;
 };
 
+/** An ordinary chat session of the project that can go on inside a flow. */
+export type FlowSessionOption = { sessionId: string; name: string; provider: string; updatedAt?: string };
+
 export type FlowProviderOption = {
   provider: string;
   label: string;
@@ -46,10 +49,11 @@ export type FlowProviderOption = {
 
 export type FlowParticipantInput =
   | { kind: 'agent'; sessionId: string }
+  | { kind: 'session'; sessionId: string }
   | { kind: 'fresh'; provider: string; model?: string };
 
 export type FlowParticipant = {
-  kind: 'agent' | 'fresh';
+  kind: 'agent' | 'fresh' | 'session';
   provider: string;
   model?: string | null;
   name: string;

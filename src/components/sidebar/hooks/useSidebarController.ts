@@ -153,6 +153,18 @@ export function useSidebarController({
   const [sessionDeleteConfirmation, setSessionDeleteConfirmation] = useState<SessionDeleteConfirmation | null>(null);
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [searchMode, setSearchMode] = useState<SidebarSearchMode>('agents'); // MYMU: agents-first product
+  // A server without live agents opens on its projects instead of an empty list.
+  // Decided once, on the first loaded list; a tab the user picked stays.
+  const startTabDecidedRef = useRef(false);
+  const pickSearchMode = useCallback((mode: SidebarSearchMode) => {
+    startTabDecidedRef.current = true;
+    setSearchMode(mode);
+  }, []);
+  useEffect(() => {
+    if (isLoading || startTabDecidedRef.current) return;
+    startTabDecidedRef.current = true;
+    if (!projects.some((project) => project.isRemoteAgent)) setSearchMode('projects');
+  }, [isLoading, projects]);
   const [conversationResults, setConversationResults] = useState<ConversationSearchResults | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<SearchProgress | null>(null);
@@ -1119,7 +1131,7 @@ export function useSidebarController({
     setEditingSession,
     setEditingSessionName,
     searchMode,
-    setSearchMode,
+    setSearchMode: pickSearchMode,
     conversationResults,
     isSearching,
     searchProgress,

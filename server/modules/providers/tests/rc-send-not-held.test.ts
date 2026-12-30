@@ -60,7 +60,7 @@ before(async () => {
   process.env.RC_FETCH_TIMEOUT_MS = '2000';
   delete process.env.RC_AGENT_ALLOW;
   delete process.env.RC_AGENT_DENY;
-  for (const engine of ['OC', 'CX', 'KM', 'VB']) {
+  for (const engine of ['OC', 'CX', 'KM', 'VB', 'AG']) {
     process.env[`${engine}_REGISTRY_DIR`] = mkdtempSync(path.join(os.tmpdir(), `rc-held-${engine}-`));
     process.env[`${engine}_EVENTS_CACHE_DIR`] = mkdtempSync(path.join(os.tmpdir(), `rc-held-${engine}-ev-`));
   }

@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS user_hidden_agents (
 );
 `;
 
-// Deployment-global agent → host pinning (Manar, 2026-07-26). Live agents never
+// Deployment-global agent → host pinning (2026-07-26). Live agents never
 // move hosts, so the mapping is a manual admin assignment, not discovery: the
 // client keeps the ASSIGNED host's copy of the agent (when logged into it) so
 // sends and file landing route to the machine the agent actually runs on. No

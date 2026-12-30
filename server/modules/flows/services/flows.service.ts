@@ -1,15 +1,15 @@
 import path from 'node:path';
 
-import { flowDrivers, listFreshProviders, runAgentTurn, setFlowBroadcaster } from '@/modules/flows/services/flow-drivers.service.js';
+import { flowDrivers, isLocalProvider, listFreshProviders, runAgentTurn, setFlowBroadcaster } from '@/modules/flows/services/flow-drivers.service.js';
 import { createFlowEngine } from '@/modules/flows/services/flow-engine.service.js';
 import { flowFiles } from '@/modules/flows/services/flow-files.service.js';
 import { createKnowledgeDrafts } from '@/modules/flows/services/flow-knowledge-draft.service.js';
-import { createFlowProjectsService } from '@/modules/flows/services/flow-projects.service.js';
+import { createFlowProjectsService, defaultProjectName } from '@/modules/flows/services/flow-projects.service.js';
 import { createFlowStore } from '@/modules/flows/services/flow-store.service.js';
-import { userDb } from '@/modules/database/index.js';
+import { projectsDb, sessionsDb, userDb } from '@/modules/database/index.js';
 import { effectiveModelDeny, isModelBlocked } from '@/modules/mymu/index.js';
 import { listRemoteAgents } from '@/services/rc.service.js';
-import { currentLinuxUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
+import { currentLinuxUser, isNameDeniedForUser, isPathOwnedByLinuxUser } from '@/services/user-context.js';
 import { SERVICE_USER } from '@/services/user-fs.js';
 import type { FlowParticipant, FlowRecord } from '@/shared/types.js';
 import { AppError } from '@/shared/utils.js';
@@ -71,6 +71,35 @@ type ParticipantInput = { kind?: unknown; sessionId?: unknown; provider?: unknow
 const isInside = (folder: string, candidate: string): boolean =>
   candidate === folder || candidate.startsWith(`${folder}${path.sep}`);
 
+/** Whether the current account may see what lies in this folder — the rule the chat's project list applies to local projects. */
+function maySeeFolder(folder: string): boolean {
+  const linuxUser = currentLinuxUser();
+  return !isNameDeniedForUser(path.basename(folder)) && (!linuxUser || isPathOwnedByLinuxUser(folder, linuxUser));
+}
+
+const MAX_SESSIONS = 20;
+
+/**
+ * Ordinary chat sessions of a project that can go on inside a flow, newest
+ * first. Such a session runs as the server's own user, so an account that maps
+ * to another Linux user has none.
+ */
+function projectSessions(projectPath: string) {
+  const tenant = currentLinuxUser();
+  if ((tenant && tenant !== SERVICE_USER) || !maySeeFolder(projectPath)) return [];
+  const started = engine.startedSessions();
+  return sessionsDb.getSessionsByProjectPath(projectPath)
+    .filter((row) => isLocalProvider(row.provider) && !started.has(row.session_id))
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+    .slice(0, MAX_SESSIONS)
+    .map((row) => ({
+      sessionId: row.session_id,
+      name: row.custom_name?.trim() || 'Untitled session',
+      provider: row.provider,
+      updatedAt: row.updated_at,
+    }));
+}
+
 async function resolveParticipant(
   raw: unknown,
   role: 'writer' | 'reviewer',
@@ -93,6 +122,16 @@ async function resolveParticipant(
       throw new AppError(`${agent.name} already takes part in a flow that has not ended.`, { code: 'PARTICIPANT_BUSY', statusCode: 409 });
     }
     return { kind: 'agent', provider: agent.provider, model: null, name: agent.name, sessionId, sameProject };
+  }
+  if (input.kind === 'session') {
+    const session = projectSessions(project.path).find((entry) => entry.sessionId === input.sessionId);
+    if (!session) {
+      throw new AppError('One of the chosen sessions is not in this project any more.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    }
+    if (engine.busyAgentSessions().has(session.sessionId)) {
+      throw new AppError(`"${session.name}" already takes part in a flow that has not ended.`, { code: 'PARTICIPANT_BUSY', statusCode: 409 });
+    }
+    return { kind: 'session', provider: session.provider, model: null, name: session.name.slice(0, 80), sessionId: session.sessionId, sameProject: true };
   }
   if (input.kind === 'fresh') {
     const provider = typeof input.provider === 'string' ? input.provider : '';
@@ -135,6 +174,22 @@ export const flowsService = {
     const project = (await flowsService.listProjects(userId)).find((entry) => entry.id === id);
     if (!project) throw new AppError('This project does not exist.', { code: 'PROJECT_NOT_FOUND', statusCode: 404 });
     return project;
+  },
+
+  /** Ordinary chat sessions of the project that can write or review in a flow. */
+  async listProjectSessions(userId: string | number | null, id: string) {
+    return projectSessions((await projects.get(userId, id)).path);
+  },
+
+  /** Folders this server already knows from its chats and that are not a project yet, as suggestions for adding one. */
+  async suggestProjects(userId: string | number | null) {
+    const known = new Set((await projects.list(userId)).map((project) => project.path));
+    const folders = projectsDb.getProjectPaths()
+      .filter((row) => path.isAbsolute(row.project_path) && !known.has(row.project_path) && maySeeFolder(row.project_path));
+    const present = await Promise.all(folders.map((row) => flowFiles.isDirectory(row.project_path)));
+    return folders.filter((_row, index) => present[index])
+      .map((row) => ({ path: row.project_path, name: row.custom_project_name?.trim() || defaultProjectName(row.project_path) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   },
 
   async addProject(userId: string | number | null, rawPath: unknown, rawName: unknown) {
@@ -189,7 +244,7 @@ export const flowsService = {
     for (const input of reviewerInputs) {
       reviewers.push(await resolveParticipant(input, 'reviewer', project, agents, fresh));
     }
-    const agentIds = [writer, ...reviewers].filter((entry) => entry.kind === 'agent').map((entry) => entry.sessionId);
+    const agentIds = [writer, ...reviewers].filter((entry) => entry.kind !== 'fresh').map((entry) => entry.sessionId);
     if (new Set(agentIds).size !== agentIds.length) {
       throw new AppError('The same agent is chosen twice.', { code: 'DUPLICATE_PARTICIPANT', statusCode: 400 });
     }

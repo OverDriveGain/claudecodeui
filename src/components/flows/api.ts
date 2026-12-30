@@ -9,6 +9,7 @@ import type {
   FlowParticipantInput,
   FlowProject,
   FlowProviderOption,
+  FlowSessionOption,
   FlowSummary,
 } from './types';
 
@@ -40,6 +41,10 @@ const enc = encodeURIComponent;
 
 export const flowsApi = {
   projects: () => call<{ projects: FlowProject[] }>('/api/flows/projects').then((d) => d?.projects ?? []),
+  suggestions: () =>
+    call<{ folders: { path: string; name: string }[] }>('/api/flows/projects/suggestions').then((d) => d?.folders ?? []),
+  sessions: (id: string) =>
+    call<{ sessions: FlowSessionOption[] }>(`/api/flows/projects/${enc(id)}/sessions`).then((d) => d?.sessions ?? []),
   addProject: (path: string, name?: string) =>
     call<FlowProject>('/api/flows/projects', 'POST', { path, ...(name ? { name } : {}) }),
   removeProject: (id: string) => call<unknown>(`/api/flows/projects/${enc(id)}`, 'DELETE'),

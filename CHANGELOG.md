@@ -2,6 +2,20 @@
 
 All notable changes to CloudCLI UI will be documented in this file.
 
+## [1.37.65] — MyMu (2026-12-30)
+
+### Added
+- Flows work on a server without live agents: ordinary chat sessions of a project can write or review, and "Add project" suggests folders known from your chats.
+- A server without live agents opens on the Projects tab instead of an empty Agents tab.
+
+### Changed
+- The folder with a user's Claude sign-in is configuration (`FLOWS_CLAUDE_CONFIG_DIR`) instead of a built-in path. Servers whose users keep it outside `~/.claude` have to set it.
+- `agy` is also found on the PATH.
+
+### Fixed
+- A circular import between the auth and MyMu modules, which broke the CLI bootstrap tests.
+- All server tests pass again, independent of what is installed on the machine.
+
 ## [1.37.64] — MyMu (2026-12-30)
 
 ### Added

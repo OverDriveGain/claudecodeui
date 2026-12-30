@@ -135,7 +135,7 @@ const fetchHostProjects = async (host: RemoteHost): Promise<Project[] | null> =>
 };
 
 /**
- * Cross-account dedupe (Manar's rule): a connected host running under ANOTHER
+ * Cross-account dedupe (product rule): a connected host running under ANOTHER
  * Claude account contributes agents the primary roster doesn't have — add them.
  * A host on the SAME account shows agents the primary already lists — skip
  * those. Matching by live session id makes this automatic and self-updating:

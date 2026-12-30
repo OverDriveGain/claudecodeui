@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { authenticatedFetch } from './api';
 
 /**
- * Agent → host assignments (Manar, 2026-07-26): live agents never move
+ * Agent → host assignments (2026-07-26): live agents never move
  * machines, so which CCUI host an agent runs on is a MANUAL admin assignment,
  * not discovery. Stored on the PRIMARY host; loaded once per app session and
  * kept as a synchronous map so the projects dedupe can consult it inline.

@@ -1329,8 +1329,12 @@ export type MobilePushAlert = {
  * participant until its session exists. `sameProject` false means the participant
  * cannot be assumed to read the project folder, so prompts carry the texts.
  */
+/**
+ * `agent` = a live agent of the roster, `fresh` = a session the flow starts,
+ * `session` = an ordinary chat session of this server that goes on.
+ */
 export type FlowParticipant = {
-  kind: 'agent' | 'fresh';
+  kind: 'agent' | 'fresh' | 'session';
   provider: string;
   model: string | null;
   name: string;

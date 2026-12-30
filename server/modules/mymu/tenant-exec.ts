@@ -3,7 +3,7 @@
 // The generic primitive behind "click an offline agent → it comes online": a
 // per-tenant shell command (users.agent_start_cmd, e.g. `spawn-agents {name}`)
 // executed as that account's linux_user. On hosts where the account's linux_user
-// IS the service user (berlin, thinkpad) this runs directly; where it is a
+// IS the service user this runs directly; where it is a
 // foreign mapped user (box) it goes through the same `sudo -n -u <user>` path as
 // user-fs, backed by the `mymu-users` NOPASSWD sudoers group.
 //
@@ -67,7 +67,7 @@ export function resolveStartCommand(userId: number, agentName: string): { comman
     throw new TenantExecError('No start command configured for this account (Settings → Agents).', 400);
   }
   // linux_user NULL means "same as the account username"; fall back to service
-  // user only when nothing maps (single-user berlin/thinkpad default).
+  // user only when nothing maps (single-user default).
   const user = (cfg?.linux_user?.trim()) || SERVICE_USER;
   if (!SAFE_USER_RE.test(user)) {
     throw new TenantExecError('Invalid linux user mapping for this account', 400);

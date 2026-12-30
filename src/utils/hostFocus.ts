@@ -23,8 +23,8 @@ export function agentHostKey(p: Project): string {
   return (p as { __hostUrl?: string }).__hostUrl ?? PRIMARY_HOST_KEY;
 }
 
-/** Short, human label for a host origin: code.kaxtus.com → kaxtus,
- *  code-thinkpad.kaxtus.com → thinkpad, host:port kept verbatim. */
+/** Short, human label for a host origin: code.example.com → example,
+ *  code-laptop.example.com → laptop, host:port kept verbatim. */
 export function shortHostLabel(input: string): string {
   try {
     const u = new URL(/^https?:\/\//i.test(input) ? input : `https://${input}`);

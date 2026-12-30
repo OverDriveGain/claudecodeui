@@ -4,7 +4,7 @@ import { pickErrorMessage } from './readError';
 
 /**
  * Multi-host sessions — the "login inside the host I'm in, with the user from
- * the other host" paradigm (Manar, 2026-07-25).
+ * the other host" paradigm (2026-07-25).
  *
  * No central server, no backend peer registry, no host-to-host trust. Each CCUI
  * host stays fully independent; the CLIENT holds one authenticated session per
@@ -20,12 +20,12 @@ import { pickErrorMessage } from './readError';
  */
 
 export interface RemoteHost {
-  url: string; // origin, no trailing slash, e.g. https://code.kikhia.ae
+  url: string; // origin, no trailing slash, e.g. https://code.example.com
   token: string;
   username: string;
   /** Tenant identity: one entry per (host, account) — the SAME host can be
    *  connected under several accounts, each with its own scope (multi-tenant,
-   *  Manar 2026-08-01). */
+   *  2026-08-01). */
   key: string;
 }
 

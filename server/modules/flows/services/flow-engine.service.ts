@@ -437,6 +437,13 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
   }
 
   return {
+    /** Every session a flow has started itself, so they are not offered as sessions to go on with. Consumer: flows service. */
+    startedSessions(): Set<string> {
+      load();
+      return new Set([...flows.values()].flatMap((flow) => [flow.writer, ...flow.reviewers])
+        .flatMap((participant) => (participant.kind === 'fresh' && participant.sessionId ? [participant.sessionId] : [])));
+    },
+
     /** Flows of one user, newest first; of one project when `projectId` is given. Consumer: flows routes, flow projects service. */
     list(userId: string | number | null, projectId?: string | null): FlowRecord[] {
       load();
@@ -456,7 +463,7 @@ export function createFlowEngine(drivers: FlowDrivers, store: ReturnType<typeof 
       for (const flow of flows.values()) {
         if (ENDED.has(flow.state)) continue;
         for (const participant of [flow.writer, ...flow.reviewers]) {
-          if (participant.kind === 'agent' && participant.sessionId) busy.add(participant.sessionId);
+          if (participant.kind !== 'fresh' && participant.sessionId) busy.add(participant.sessionId);
         }
       }
       return busy;

@@ -17,6 +17,7 @@ export default function ProjectsScreen({ onOpen }: { onOpen: (projectId: string)
   const [name, setName] = useState('');
   const [addError, setAddError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [folders, setFolders] = useState<{ path: string; name: string }[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -32,12 +33,27 @@ export default function ProjectsScreen({ onOpen }: { onOpen: (projectId: string)
     void load();
   }, [load]);
 
-  const add = async () => {
-    if (!path.trim() || saving) return;
+  // Folders the server knows from its chats: offered where there is no project yet, and while adding one.
+  const wantsFolders = adding || projects?.length === 0;
+  useEffect(() => {
+    if (!wantsFolders) return undefined;
+    let cancelled = false;
+    flowsApi.suggestions().then(
+      (list) => { if (!cancelled) setFolders(list); },
+      () => { /* suggestions only; the path can still be typed */ },
+    );
+    return () => { cancelled = true; };
+  }, [wantsFolders]);
+
+  const typed = path.trim().toLowerCase();
+  const offered = folders.filter((folder) => !typed || `${folder.path} ${folder.name}`.toLowerCase().includes(typed)).slice(0, 12);
+
+  const add = async (folder = path) => {
+    if (!folder.trim() || saving) return;
     setSaving(true);
     setAddError('');
     try {
-      const project = await flowsApi.addProject(path.trim(), name.trim() || undefined);
+      const project = await flowsApi.addProject(folder.trim(), name.trim() || undefined);
       setAdding(false);
       setPath('');
       setName('');
@@ -90,6 +106,20 @@ export default function ProjectsScreen({ onOpen }: { onOpen: (projectId: string)
           ))
         )}
       </div>
+
+      {wantsFolders && offered.length > 0 ? (
+        <div className="mt-4">
+          <p className="text-xs font-medium text-muted-foreground">Folders from your chats</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {offered.map((folder) => (
+              <Button key={folder.path} variant="outline" size="sm" title={folder.path} disabled={saving} onClick={() => void add(folder.path)}>
+                <Plus /> {folder.name}
+              </Button>
+            ))}
+          </div>
+          {!adding ? <ErrorNote message={addError} className="mt-2" /> : null}
+        </div>
+      ) : null}
 
       {adding ? (
         <div className="mt-4 space-y-2 rounded-xl border border-border bg-card p-4">

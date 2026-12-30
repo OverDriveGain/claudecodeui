@@ -481,7 +481,7 @@ export const runMigrations = (db: Database) => {
     // otherwise means enumerating every agent, which silently hides each NEW one.
     addColumnToTableIfNotExists(db, 'users', userColumnNames, 'agent_deny', 'TEXT DEFAULT NULL');
     // One-instance-per-host user model (2026-07-25): every account maps to a
-    // linux user on this host (NULL = same as username; aliases like wael→bti
+    // linux user on this host (NULL = same as username; aliases like jane→acme
     // set it explicitly), and `account_owner` marks the operator role that sees
     // every agent the deployment surfaces.
     addColumnToTableIfNotExists(db, 'users', userColumnNames, 'linux_user', 'TEXT DEFAULT NULL');

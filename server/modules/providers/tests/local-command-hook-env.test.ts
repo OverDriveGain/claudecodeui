@@ -12,9 +12,9 @@ test('RC_AGENT_LINUX_USER comes from the request context, and an inherited one i
   const saved = process.env.RC_AGENT_LINUX_USER;
   process.env.RC_AGENT_LINUX_USER = 'stale-owner';
   try {
-    const mapped = runWithUserContext('quotomate-*', () => buildLocalCommandHookEnv('cse_1'), 'quotomate');
+    const mapped = runWithUserContext('tenant-*', () => buildLocalCommandHookEnv('cse_1'), 'tenant');
     assert.equal(mapped.RC_SESSION_ID, 'cse_1');
-    assert.equal(mapped.RC_AGENT_LINUX_USER, 'quotomate');
+    assert.equal(mapped.RC_AGENT_LINUX_USER, 'tenant');
     // Owner / unmapped account (linuxUser null) and no context at all: unset.
     const owner = runWithUserContext(null, () => buildLocalCommandHookEnv('cse_1'), null);
     assert.equal('RC_AGENT_LINUX_USER' in owner, false);
@@ -30,15 +30,15 @@ test('a typed send hands the sender\'s linux user to the hook', async () => {
   const seen: Array<string | undefined> = [];
   const service = createRemoteSessionTypedInputService({
     hookPath: () => '/opt/hook.sh',
-    getAgentState: async () => ({ title: 'quotomate-marketing', connected: true, running: false }),
-    getAgentCwd: async () => '/home/quotomate/kaxtus-agents/quotomate-marketing',
+    getAgentState: async () => ({ title: 'tenant-marketing', connected: true, running: false }),
+    getAgentCwd: async () => '/home/tenant/agents/tenant-marketing',
     hasOpenDialog: () => false,
     runHook: async (_hookPath, _args, env) => {
       seen.push(env.RC_AGENT_LINUX_USER);
       return { code: 0, timedOut: false, stderr: '' };
     },
   });
-  await runWithUserContext('quotomate-*', () => service.deliverPrompt('cse_1', 'hi'), 'quotomate');
+  await runWithUserContext('tenant-*', () => service.deliverPrompt('cse_1', 'hi'), 'tenant');
   await runWithUserContext(null, () => service.deliverPrompt('cse_1', 'hi'), null);
-  assert.deepEqual(seen, ['quotomate', undefined]);
+  assert.deepEqual(seen, ['tenant', undefined]);
 });

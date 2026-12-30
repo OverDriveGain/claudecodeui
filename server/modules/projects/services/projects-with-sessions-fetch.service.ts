@@ -217,7 +217,7 @@ export function filterProjectsForUser<T extends ProjectListItem>(
   const hasDeny = Boolean(agentDeny && agentDeny.length > 0);
   if (!hasAllow && !hasDeny) return projects;
   // A blocked name wins over BOTH the allow-list and the path rule below: the
-  // agent's own project sits in its owner's home (e.g. /home/bti/…/bti-wael),
+  // agent's own project sits in its owner's home (e.g. /home/acme/…/acme-jane),
   // so a name-only allow-list could never hide it from a user mapped to that
   // linux user. Checked on the display name AND the path basename, matching the
   // two names the allow-list itself considers.

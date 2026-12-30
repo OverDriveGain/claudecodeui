@@ -5,7 +5,7 @@ import { providerDisplayName } from '../../../utils/liveAgents';
 import { errorText } from '../../../utils/readError';
 import { flowsApi } from '../api';
 import { knowledgeOrigin, reviewerHint, startHint } from '../flowLabels';
-import type { FlowParticipantInput, FlowProject, FlowProviderOption } from '../types';
+import type { FlowParticipantInput, FlowProject, FlowProviderOption, FlowSessionOption } from '../types';
 
 import { BackLink, ErrorNote, GroupLabel, PickRow, SectionTitle } from './parts';
 
@@ -19,6 +19,7 @@ type AgentOption = { sessionId: string; name: string; provider: string; projectI
 
 const agentKey = (sessionId: string) => `a:${sessionId}`;
 const freshKey = (provider: string) => `f:${provider}`;
+const sessionKey = (sessionId: string) => `s:${sessionId}`;
 
 function ModelSelect({
   option,
@@ -52,6 +53,7 @@ function ModelSelect({
 export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
   const [projects, setProjects] = useState<FlowProject[] | null>(null);
   const [providers, setProviders] = useState<FlowProviderOption[]>([]);
+  const [sessions, setSessions] = useState<FlowSessionOption[]>([]);
   const [loadError, setLoadError] = useState('');
   const [writer, setWriter] = useState('');
   const [reviewers, setReviewers] = useState<string[]>([]);
@@ -66,9 +68,10 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [projectsResult, providersResult] = await Promise.allSettled([
+      const [projectsResult, providersResult, sessionsResult] = await Promise.allSettled([
         flowsApi.projects(),
         flowsApi.providers(projectId),
+        flowsApi.sessions(projectId),
       ]);
       if (cancelled) return;
       const problems: string[] = [];
@@ -83,6 +86,8 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
       }
       if (providersResult.status === 'fulfilled') setProviders(providersResult.value);
       else problems.push(errorText(providersResult.reason));
+      if (sessionsResult.status === 'fulfilled') setSessions(sessionsResult.value);
+      else problems.push(errorText(sessionsResult.reason));
       setLoadError(problems.join(' '));
     })();
     return () => {
@@ -108,13 +113,15 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
   }, [projects, projectId]);
 
   const ownAgents = allAgents.filter((agent) => agent.projectId === projectId);
+  // Where live agents work in the project, those are the ones to pick.
+  const ownSessions = ownAgents.length === 0 ? sessions : [];
   const modelFor = (models: Record<string, string>, option: FlowProviderOption) =>
     models[option.provider] ?? option.defaultModel ?? '';
 
   const pickWriter = (key: string) => {
     setWriter(key);
     // An agent cannot review its own draft.
-    if (key.startsWith('a:')) setReviewers((current) => current.filter((reviewer) => reviewer !== key));
+    if (!key.startsWith('f:')) setReviewers((current) => current.filter((reviewer) => reviewer !== key));
   };
   const toggleReviewer = (key: string) =>
     setReviewers((current) => (current.includes(key) ? current.filter((reviewer) => reviewer !== key) : [...current, key]));
@@ -125,6 +132,7 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
 
   const toInput = (key: string, models: Record<string, string>): FlowParticipantInput | null => {
     if (key.startsWith('a:')) return { kind: 'agent', sessionId: key.slice(2) };
+    if (key.startsWith('s:')) return { kind: 'session', sessionId: key.slice(2) };
     const option = providers.find((candidate) => candidate.provider === key.slice(2));
     if (!option) return null;
     const model = modelFor(models, option);
@@ -191,7 +199,7 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
         {projects === null ? (
           <div className="h-[56px] animate-pulse rounded-xl border border-border bg-muted/40" aria-busy="true" />
         ) : ownAgents.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No agent works in this folder. Start a fresh session below.</p>
+          <p className="text-xs text-muted-foreground">No agent works in this folder. {ownSessions.length > 0 ? 'Pick a session or start a fresh one below.' : 'Start a fresh session below.'}</p>
         ) : (
           ownAgents.map((agent) => {
             const key = agentKey(agent.sessionId);
@@ -209,6 +217,29 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
           })
         )}
       </div>
+      {ownSessions.length > 0 ? (
+        <>
+          <GroupLabel hint="It goes on in the same conversation and brings what it already knows.">
+            Sessions of this project
+          </GroupLabel>
+          <div className="space-y-2">
+            {ownSessions.map((session) => {
+              const key = sessionKey(session.sessionId);
+              return (
+                <PickRow
+                  key={key}
+                  provider={session.provider}
+                  name={session.name}
+                  sub={providerDisplayName(session.provider)}
+                  tag={writer === key ? 'Writer' : ''}
+                  selected={writer === key}
+                  onPick={() => pickWriter(key)}
+                />
+              );
+            })}
+          </div>
+        </>
+      ) : null}
       <GroupLabel hint="A new session of any type. It reads the project's background and the code, and stays open until you approve.">
         Start fresh in this project
       </GroupLabel>
@@ -269,6 +300,29 @@ export default function NewFlowScreen({ projectId, onBack, onStarted }: Props) {
           );
         })}
       </div>
+      {ownSessions.some((session) => sessionKey(session.sessionId) !== writer) ? (
+        <>
+          <GroupLabel hint="It goes on in the same conversation and brings what it already knows.">
+            Sessions of this project
+          </GroupLabel>
+          <div className="space-y-2">
+            {ownSessions.filter((session) => sessionKey(session.sessionId) !== writer).map((session) => {
+              const key = sessionKey(session.sessionId);
+              return (
+                <PickRow
+                  key={key}
+                  provider={session.provider}
+                  name={session.name}
+                  sub={providerDisplayName(session.provider)}
+                  tag={tagOf(key)}
+                  selected={reviewers.includes(key)}
+                  onPick={() => toggleReviewer(key)}
+                />
+              );
+            })}
+          </div>
+        </>
+      ) : null}
       <GroupLabel hint="Any agent from your list, also from another project. It brings what it already knows.">
         Your agents
       </GroupLabel>

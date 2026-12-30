@@ -67,8 +67,9 @@ async function describeKnowledge(projectPath: string) {
  * A readable name for a folder nobody named: many agents work in a hidden
  * home-base folder inside the real project (`…/claudecodeui/.agent`), so a
  * dotted last segment gives way to the first folder above it that is not hidden.
+ * Also used by the flows service for the folders it suggests.
  */
-function defaultProjectName(projectPath: string): string {
+export function defaultProjectName(projectPath: string): string {
   let current = projectPath;
   while (path.basename(current).startsWith('.') && path.dirname(current) !== current) {
     current = path.dirname(current);

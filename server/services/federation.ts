@@ -29,7 +29,7 @@ export interface FederationPeer {
   url: string; // base URL, no trailing slash
 }
 
-/** Parse `CCUI_FILE_PEERS` = "box=http://10.10.0.3:10099,tp=http://10.10.0.5:10099". */
+/** Parse `CCUI_FILE_PEERS` = "office=http://10.0.0.3:3001,laptop=http://10.0.0.5:3001". */
 function parsePeers(raw: string | undefined): FederationPeer[] {
   if (!raw) return [];
   return raw

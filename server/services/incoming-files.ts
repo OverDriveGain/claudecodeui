@@ -3,13 +3,13 @@
 // The old path folded attachments into the relay message as content blocks
 // (base64 image/document blocks, decoded text). That capped what could be sent
 // (arbitrary binaries unsupported) and put files in the agent's *context*, not
-// on its disk. The product decision (Manar, 2026-07-25) is the opposite: an
+// on its disk. The product decision (2026-07-25) is the opposite: an
 // uploaded file LANDS somewhere on the host the agent runs on, and the message
 // just REFERS the agent to that path — the agent reads it from disk like any
 // other file (Claude Code reads images/PDFs natively).
 //
 // Landing is LOCAL-HOST ONLY (cross-host landing was built 2026-07-25 and
-// reverted the same day — Manar wants a different cross-host paradigm, TBD):
+// reverted the same day — the product needs a different cross-host paradigm, TBD):
 //   - session on THIS host (per ~/.claude/sessions) → write locally
 //   - anything else → null; the caller falls back to the old content-block
 //     embedding so cross-host sends keep working meanwhile.

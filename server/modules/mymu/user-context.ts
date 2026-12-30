@@ -157,13 +157,13 @@ export interface VisibilityUser {
 }
 
 /**
- * One-instance-per-host mapping rule (Manar, 2026-07-25). Resolves the RAW
+ * One-instance-per-host mapping rule (2026-07-25). Resolves the RAW
  * allow string to run a user's context with:
  *   1. `account_owner` → null (unrestricted): sees every agent the deployment
  *      surfaces (RC_AGENT_ALLOW/DENY still apply — that is the host's scope).
  *   2. explicit `agent_allow` → wins as before (hand-tuned scoping).
  *   3. otherwise DERIVE from the linux user this account maps to
- *      (`linux_user`, defaulting to the username — aliases like wael→bti are
+ *      (`linux_user`, defaulting to the username — aliases like jane→acme are
  *      just a different linux_user): `<lu>` and `<lu>-*`. The account name maps
  *      directly to its agents; no per-user pattern maintenance.
  * Legacy note: agent_allow-NULL users used to mean "admin". The migration

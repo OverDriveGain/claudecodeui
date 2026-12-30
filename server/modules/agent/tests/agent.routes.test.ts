@@ -9,6 +9,10 @@ import express from 'express';
 
 import { createAgentRouter } from '../agent.routes.js';
 
+// The routes log progress to stdout, which Node's test runner also uses for its own
+// binary messages; mixed output makes it fail the whole file now and then.
+console.log = () => undefined;
+
 type AgentDependencies = Parameters<typeof createAgentRouter>[0];
 
 function createDependencies(
