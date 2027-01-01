@@ -19,7 +19,8 @@ import { dispatchHttp, dispatchWs } from './dispatch.js';
 // The default relay. Both values are settings (Settings → Mobile app, admin) and
 // can be preset with MYMU_RELAY_HOST / MYMU_RELAY_PIN.
 export const DEFAULT_RELAY_HOST = process.env.MYMU_RELAY_HOST || 'mymu.kaxtus.com';
-export const DEFAULT_RELAY_PIN = process.env.MYMU_RELAY_PIN || '';
+// Fingerprint of the hosted relay's signing key (public). The computer refuses any relay that cannot prove it.
+export const DEFAULT_RELAY_PIN = process.env.MYMU_RELAY_PIN || 'a5r4o2u5v7nwafzhvxpnrr555e';
 
 let connector = null, app = null, wss = null, lastEvent = null;
 const listeners = new Set();
