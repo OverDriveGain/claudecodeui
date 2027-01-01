@@ -1,9 +1,9 @@
 // Relay hello, envelopes, e2e frames, pairing link, push sealing. See ../PROTOCOL.md.
 import { ed25519 } from '@noble/curves/ed25519';
-import { blake2s } from '@noble/hashes/blake2s';
+import { sha256 } from '@noble/hashes/sha256';
 import { hmac } from '@noble/hashes/hmac';
 import { hkdf } from '@noble/hashes/hkdf';
-import { xchacha20poly1305 } from '@noble/ciphers/chacha';
+import { chacha20poly1305 } from '@noble/ciphers/chacha';
 import { concat, utf8, fromUtf8, b64u, unb64u, keyId, u64be, randomBytes } from './util.js';
 
 export const PROTOCOL_VERSION = 1;
@@ -96,19 +96,29 @@ export function parsePairingLink(link) {
 
 // ---- push -----------------------------------------------------------------
 export const MAX_PUSH_PLAINTEXT = 2048;
-/** Kp = HKDF-BLAKE2s (RFC 5869) over the pairing handshake hash. */
+/** Kp = HKDF-SHA-256 (RFC 5869) over the pairing handshake hash. */
 export function derivePushKey(handshakeHash) {
-  return hkdf(blake2s, handshakeHash, new Uint8Array(0), utf8('mymu-push-v1'), 32);
+  return hkdf(sha256, handshakeHash, new Uint8Array(0), utf8('mymu-push-v1'), 32);
 }
-/** sealed = nonce(24) || XChaCha20-Poly1305(Kp, nonce, plaintext, aad = utf8(P)) */
+/**
+ * sealed = nonce(24) || ChaCha20-Poly1305(k, n, plaintext, aad = utf8(P)), with a key per message:
+ * k = HKDF-SHA-256(ikm = Kp, salt = nonce[0..16], info = 'mymu-seal-v1', 32), n = 4 zero bytes || nonce[16..24].
+ * Only primitives every platform ships: SHA-256, HMAC, HKDF, ChaCha20-Poly1305.
+ */
+function sealCipher(kp, nonce, p) {
+  if (nonce.length !== 24) throw new ProtoError('push_invalid');
+  const k = hkdf(sha256, kp, nonce.subarray(0, 16), utf8('mymu-seal-v1'), 32);
+  const n = new Uint8Array(12); n.set(nonce.subarray(16, 24), 4);
+  return chacha20poly1305(k, n, utf8(p));
+}
 export function sealPush(kp, p, obj, nonce = randomBytes(24)) {
   const pt = utf8(JSON.stringify(obj));
   if (pt.length > MAX_PUSH_PLAINTEXT) throw new ProtoError('push_too_large');
-  return concat(nonce, xchacha20poly1305(kp, nonce, utf8(p)).encrypt(pt));
+  return concat(nonce, sealCipher(kp, nonce, p).encrypt(pt));
 }
 export function openPush(kp, p, sealed) {
-  const pt = xchacha20poly1305(kp, sealed.subarray(0, 24), utf8(p)).decrypt(sealed.subarray(24));
+  const pt = sealCipher(kp, sealed.subarray(0, 24), p).decrypt(sealed.subarray(24));
   return JSON.parse(fromUtf8(pt));
 }
-/** collapseTag = base64url(HMAC-BLAKE2s(Kp, utf8(id))[0..16]) */
-export function collapseTag(kp, id) { return b64u(hmac(blake2s, kp, utf8(id)).slice(0, 16)); }
+/** collapseTag = base64url(HMAC-SHA-256(Kp, utf8(id))[0..16]) */
+export function collapseTag(kp, id) { return b64u(hmac(sha256, kp, utf8(id)).slice(0, 16)); }

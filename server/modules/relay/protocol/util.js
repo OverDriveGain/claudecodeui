@@ -1,5 +1,5 @@
 // Small byte helpers shared by the whole protocol library.
-import { blake2b } from '@noble/hashes/blake2b';
+import { sha256 } from '@noble/hashes/sha256';
 import { randomBytes as nobleRandom } from '@noble/hashes/utils';
 
 export const te = new TextEncoder();
@@ -52,9 +52,9 @@ export function base32(bytes) {
   return out;
 }
 
-/** id of a public key: base32(BLAKE2b-256(pub)[0..16]) — 26 characters. */
+/** id of a public key: base32(SHA-256(pub)[0..16]) — 26 characters. */
 export function keyId(pub) {
-  return base32(blake2b(pub, { dkLen: 32 }).slice(0, 16));
+  return base32(sha256(pub).slice(0, 16));
 }
 
 export function u32be(n) { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0); return b; }

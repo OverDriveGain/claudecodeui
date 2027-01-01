@@ -1,7 +1,7 @@
 // Connector core (design §5, §6, §7.3): the computer side of the protocol,
 // free of any server framework. The host application supplies persistence
 // (`store`) and a `handler` that serves each authenticated stream.
-import { blake2s } from '@noble/hashes/blake2s';
+import { sha256 } from '@noble/hashes/sha256';
 import { Handshake, Transport } from './noise.js';
 import { openLink } from './link.js';
 import { Mux } from './mux.js';
@@ -10,7 +10,7 @@ import { keyId, b64u, unb64u, unhex, hex, utf8, fromUtf8, randomBytes, equal } f
 
 export const INVITATION_TTL = 5 * 60_000, PAIR_TIMEOUT = 60_000;
 const BACKOFF = [1000, 2000, 5000, 10000, 30000];
-export const hashToken = (token) => hex(blake2s(utf8(token)));
+export const hashToken = (token) => hex(sha256(utf8(token)));
 
 /**
  * opts:
@@ -78,7 +78,7 @@ export class Connector {
     }
     const t = randomBytes(16), i = randomBytes(16), iKey = b64u(i), expiresAt = Date.now() + INVITATION_TTL;
     await this.link.call({ t: 'invite_register', i: iKey, exp: expiresAt }); // the relay learns I and the expiry, never T
-    this.invitations.set(iKey, { tHash: hex(blake2s(t)), userId, username, expiresAt, used: false });
+    this.invitations.set(iKey, { tHash: hex(sha256(t)), userId, username, expiresAt, used: false });
     const fields = { h: this.o.relayHost, r: this.o.pin, c: this.computerId, k: this.key.pub, i, t, n: this.o.name };
     return { link: buildPairingLink(fields), appLink: buildPairingLink(fields, { scheme: true }), expiresAt, i: iKey };
   }
@@ -146,7 +146,7 @@ export class Connector {
     else if (first.v !== PROTOCOL_VERSION) error = 'version_unsupported';
     else if (!inv || inv.expiresAt < Date.now()) error = 'invitation_expired';
     else if (inv.used) error = 'invitation_used';
-    else { let t; try { t = unb64u(first.t); } catch { t = new Uint8Array(0); } if (!equal(unhex(inv.tHash), blake2s(t))) error = 'invitation_expired'; }
+    else { let t; try { t = unb64u(first.t); } catch { t = new Uint8Array(0); } if (!equal(unhex(inv.tHash), sha256(t))) error = 'invitation_expired'; }
     if (inv && !error) inv.used = true; // single use, whatever happens next
     if (error) { this.sendRaw(ch, hs.write(utf8(JSON.stringify({ error, v: PROTOCOL_VERSION, side: 'server' })))); return this.dropChannel(ch, error); }
     const token = b64u(randomBytes(32)), p = b64u(randomBytes(16));

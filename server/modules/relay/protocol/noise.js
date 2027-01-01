@@ -1,6 +1,6 @@
-// Noise Protocol Framework (rev 34): IK and KK with 25519 / ChaChaPoly / BLAKE2s.
+// Noise Protocol Framework (rev 34): IK and KK with 25519 / ChaChaPoly / SHA-256.
 import { x25519 } from '@noble/curves/ed25519';
-import { blake2s } from '@noble/hashes/blake2s';
+import { sha256 } from '@noble/hashes/sha256';
 import { hmac } from '@noble/hashes/hmac';
 import { chacha20poly1305 } from '@noble/ciphers/chacha';
 import { concat, utf8, randomBytes } from './util.js';
@@ -13,16 +13,16 @@ export function generateKeypair(seed) {
   return { priv, pub: x25519.getPublicKey(priv) };
 }
 const dh = (kp, pub) => x25519.getSharedSecret(kp.priv, pub);
-const hash = (...p) => blake2s(concat(...p));
-const hmacB2s = (key, data) => hmac(blake2s, key, data);
+const hash = (...p) => sha256(concat(...p));
+const hmacHash = (key, data) => hmac(sha256, key, data);
 
 /** Noise HKDF: returns `n` (2 or 3) 32-byte outputs. */
 export function noiseHkdf(ck, ikm, n = 2) {
-  const temp = hmacB2s(ck, ikm);
-  const o1 = hmacB2s(temp, Uint8Array.of(1));
-  const o2 = hmacB2s(temp, concat(o1, Uint8Array.of(2)));
+  const temp = hmacHash(ck, ikm);
+  const o1 = hmacHash(temp, Uint8Array.of(1));
+  const o2 = hmacHash(temp, concat(o1, Uint8Array.of(2)));
   if (n === 2) return [o1, o2];
-  return [o1, o2, hmacB2s(temp, concat(o2, Uint8Array.of(3)))];
+  return [o1, o2, hmacHash(temp, concat(o2, Uint8Array.of(3)))];
 }
 
 function nonce(n) {
@@ -63,7 +63,7 @@ export class Handshake {
     const p = PATTERNS[pattern];
     if (!p) throw new Error('unknown pattern');
     this.pattern = p; this.initiator = initiator; this.s = s; this.rs = rs; this.e = e; this.re = null;
-    const name = utf8(`Noise_${pattern}_25519_ChaChaPoly_BLAKE2s`);
+    const name = utf8(`Noise_${pattern}_25519_ChaChaPoly_SHA256`);
     this.h = name.length <= HASHLEN ? concat(name, new Uint8Array(HASHLEN - name.length)) : hash(name);
     this.ck = this.h;
     this.cs = new CipherState();

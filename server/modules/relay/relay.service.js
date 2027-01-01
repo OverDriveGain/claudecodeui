@@ -20,7 +20,7 @@ import { dispatchHttp, dispatchWs } from './dispatch.js';
 // can be preset with MYMU_RELAY_HOST / MYMU_RELAY_PIN.
 export const DEFAULT_RELAY_HOST = process.env.MYMU_RELAY_HOST || 'mymu.kaxtus.com';
 // Fingerprint of the hosted relay's signing key (public). The computer refuses any relay that cannot prove it.
-export const DEFAULT_RELAY_PIN = process.env.MYMU_RELAY_PIN || 'a5r4o2u5v7nwafzhvxpnrr555e';
+export const DEFAULT_RELAY_PIN = process.env.MYMU_RELAY_PIN || 'xyxx6kjl3fhss3qzaaiv4xdzoq';
 
 let connector = null, app = null, wss = null, lastEvent = null;
 const listeners = new Set();
