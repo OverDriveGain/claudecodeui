@@ -19,6 +19,8 @@ import {
     providerRuntimeService,
 } from '@/modules/providers/index.js';
 import { createWebSocketServer, setRelayDependencies } from '@/modules/websocket/index.js';
+// MYMU: phone access through the MyMu relay (QR pairing, end-to-end encrypted)
+import { askPhoneAccessOnce, createRelayRoutes, ensureLocalToken, printPairingQr, startRelayConnector } from '@/modules/relay/index.js';
 import { flowsRoutes, resumeFlowsAfterRestart, setFlowRelayDependencies } from '@/modules/flows/index.js';
 
 import { getConnectableHost } from '../shared/networkHosts.js';
@@ -279,6 +281,9 @@ app.use('/api/auth', authRoutes);
 // MYMU: MyMu module routes (/api/version — unauthenticated by design, see module)
 app.use('/api', createMymuRoutes(authenticateToken));
 
+// MYMU: /api/instance (public) and /api/mobile/* (pairing, paired devices, relay settings)
+app.use('/api', createRelayRoutes(authenticateToken));
+
 // File Tree API Routes (protected)
 // MYMU: remote/local file routes + federation + delivered files (FORK.md F1/F4)
 // — registered BEFORE the file-tree and project modules so the fork
@@ -507,6 +512,15 @@ async function startServer() {
         server.listen(SERVER_PORT, HOST, async () => {
             const appInstallPath = APP_ROOT;
             // MYMU: a flow that was mid-step when the server went down waits for the person; untouched steps go on.
+            // MYMU: dial the relay when phone access is on.
+            try {
+                ensureLocalToken();
+                await askPhoneAccessOnce();
+                if (startRelayConnector({ app, wss })) {
+                    // Headless machines: a pairing QR in the terminal, once, when the link is up.
+                    setTimeout(() => { printPairingQr().catch(() => {}); }, 4000);
+                }
+            } catch (error) { console.warn('[WARN] Relay connector did not start:', (error as Error).message); }
             try { resumeFlowsAfterRestart(); } catch (error) { console.warn('[WARN] Could not resume flows:', (error as Error).message); }
             await writeLocalServerMarker().catch((error) => {
                 console.warn('[WARN] Could not write local server marker:', error.message);

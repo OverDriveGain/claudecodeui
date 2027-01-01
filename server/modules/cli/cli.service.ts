@@ -138,6 +138,7 @@ Commands:
   start            Start the CloudCLI server (default)
   sandbox          Manage Docker sandbox environments
   browser-use-mcp  Run Browser MCP stdio server
+  pair             Show a QR code to connect the MyMu phone app
   status           Show configuration and data locations
   update           Update to the latest version
   help             Show this help information
@@ -238,6 +239,11 @@ export function createCliService(dependencies: CliServiceDependencies): CliAppli
         case 'browser-use-mcp':
           await dependencies.startBrowserUseMcp();
           return 0;
+        case 'pair': {
+          // MYMU: a pairing QR for the MyMu app, from the running server.
+          const { pairFromCli } = await import('@/modules/relay/index.js');
+          return pairFromCli(Number(dependencies.environment.SERVER_PORT || 3001), (line: string) => dependencies.output.log(line));
+        }
         case 'status':
         case 'info':
           showStatus(dependencies);

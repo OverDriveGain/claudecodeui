@@ -5,6 +5,8 @@ import { IS_PLATFORM } from '@/shared/utils.js';
 
 import { userDb, appConfigDb } from '../database/index.js';
 // MYMU: per-user agent visibility + linux-user mapping (FORK.md S2)
+// MYMU: Idempotency-Key for creating POSTs (direct and relay clients)
+import { idempotent } from '@/modules/relay/index.js';
 import { runWithUserContext, effectiveAgentAllowRaw, effectiveAgentDenyRaw, effectiveLinuxUser } from '@/modules/mymu/index.js';
 
 // Use env var if set, otherwise auto-generate a unique secret per installation
@@ -45,6 +47,23 @@ const authenticateToken = async (req, res, next) => {
       console.error('Platform mode error:', error);
       return res.status(500).json({ error: 'Platform mode: Failed to fetch user' });
     }
+  }
+
+  // MYMU relay: the request came through an end-to-end session whose device key
+  // and device token were already checked by the connector. `req.relay` is set
+  // only by the in-process dispatcher, never from the network.
+  if (req.relay) {
+    const user = userDb.getUserById(req.relay.userId);
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid token. User not found.', code: 'AUTH_TOKEN_INVALID' });
+    }
+    req.user = user;
+    return runWithUserContext(
+      effectiveAgentAllowRaw(user),
+      () => idempotent(req, res, next),
+      effectiveLinuxUser(user),
+      effectiveAgentDenyRaw(user),
+    );
   }
 
   // Normal OSS JWT validation
@@ -93,7 +112,7 @@ const authenticateToken = async (req, res, next) => {
     // agent_deny block-list that overrides all three.
     return runWithUserContext(
       effectiveAgentAllowRaw(user),
-      next,
+      () => idempotent(req, res, next),
       effectiveLinuxUser(user),
       effectiveAgentDenyRaw(user),
     );

@@ -114,7 +114,8 @@
     "plugins": "Plugins",
     "account": "Account",
     "users": "Users",
-    "about": "About"
+    "about": "About",
+    "mobile": "Mobile app"
   },
   "notifications": {
     "title": "Notifications",

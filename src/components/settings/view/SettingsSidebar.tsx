@@ -1,4 +1,4 @@
-import { Bell, Bot, GitBranch, Info, Key, ListChecks, Mic, MonitorPlay, Palette, Puzzle, User, Users } from 'lucide-react'; // MYMU: + User (account tab), + Users (owner)
+import { Bell, Bot, GitBranch, Info, Key, ListChecks, Mic, MonitorPlay, Palette, Puzzle, User, Users, Smartphone } from 'lucide-react'; // MYMU: + User (account tab), + Users (owner)
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '../../../lib/utils';
@@ -27,6 +27,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'browser', labelKey: 'mainTabs.browser', icon: MonitorPlay },
   { id: 'plugins', labelKey: 'mainTabs.plugins', icon: Puzzle },
   { id: 'notifications', labelKey: 'mainTabs.notifications', icon: Bell },
+  { id: 'mobile', labelKey: 'mainTabs.mobile', icon: Smartphone }, // MYMU: pair the phone app
   { id: 'account', labelKey: 'mainTabs.account', icon: User },
   { id: 'about', labelKey: 'mainTabs.about', icon: Info },
 ];

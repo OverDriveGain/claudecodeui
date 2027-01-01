@@ -20,6 +20,7 @@ import { useWebPush } from '../../../hooks/useWebPush';
 import type { SettingsProps } from '../types/types';
 
 import UsersTab from './tabs/users-settings/UsersTab';
+import MobileAppTab from './tabs/MobileAppTab';
 import AccountTab from './tabs/AccountTab';
 
 type DesktopNotificationsState = {
@@ -217,6 +218,8 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }: Set
               {activeTab === 'voice' && <VoiceSettingsTab />}
 
               {activeTab === 'plugins' && <PluginSettingsTab />}
+
+              {activeTab === 'mobile' && <MobileAppTab />}
 
               {activeTab === 'account' && <AccountTab />}
 

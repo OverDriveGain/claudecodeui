@@ -93,7 +93,8 @@
     "tasks": "Задачи",
     "notifications": "Уведомления",
     "plugins": "Плагины",
-    "about": "О программе"
+    "about": "О программе",
+    "mobile": "Mobile app"
   },
   "notifications": {
     "title": "Уведомления",

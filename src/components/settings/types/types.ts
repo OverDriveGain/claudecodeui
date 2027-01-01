@@ -3,7 +3,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { CliProvider } from '../../../types/app';
 import type { ProviderAuthStatus } from '../../provider-auth/types';
 
-export type SettingsMainTab = 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about' | 'account' | 'users'; // MYMU: + account, + users (owner)
+export type SettingsMainTab = 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about' | 'account' | 'users' | 'mobile'; // MYMU: + account, + users (owner)
 export type AgentProvider = CliProvider;
 export type AgentCategory = 'account' | 'permissions' | 'mcp' | 'skills';
 export type ProjectSortOrder = 'name' | 'date';

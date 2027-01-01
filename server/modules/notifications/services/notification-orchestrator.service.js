@@ -4,6 +4,8 @@ import { notificationPreferencesDb, pushSubscriptionsDb, sessionsDb } from '@/mo
 import { sendDesktopNotification as sendDesktopNotificationToClients } from '@/modules/notifications/services/desktop-notification-clients.service.js';
 import { APNS_CHANNEL, isApnsConfigured, sendApnsToUser } from '@/modules/notifications/services/apns.service.js';
 import { isUserPresentOnSession } from '@/modules/notifications/services/session-presence.service.js';
+// MYMU: devices paired through the relay get sealed pushes (no per-server push keys)
+import { relayHasDevices, sendRelayPush } from '@/modules/relay/index.js';
 import { UNIFIEDPUSH_CHANNEL, sendUnifiedPushToUser } from '@/modules/notifications/services/unifiedpush.service.js';
 
 const PREVIEW_MAX = 140;
@@ -188,6 +190,7 @@ function buildNotificationPayload(event) {
     body: String(normalizedEvent.code || '').startsWith('flow.') ? message : `${providerLabel}: ${message}`,
     data: {
       ...(normalizedEvent.meta?.flowId ? { flowId: normalizedEvent.meta.flowId } : {}),
+      ...(normalizedEvent.meta?.stepId ? { stepId: normalizedEvent.meta.stepId } : {}),
       sessionId: normalizedEvent.sessionId || null,
       code: normalizedEvent.code,
       provider: normalizedEvent.provider || null,
@@ -291,7 +294,8 @@ function buildApnsAlert(event) {
     // complete), so it never shares the session's collapse id.
     collapseId: needsInput ? null : (event.sessionId || null),
     ...(needsInput ? { kind: 'needs_input' } : {}),
-    ...(flowAlert && event.meta?.flowId ? { flowId: event.meta.flowId } : {})
+    ...(flowAlert && event.meta?.flowId ? { flowId: event.meta.flowId } : {}),
+    ...(flowAlert && event.meta?.stepId ? { stepId: event.meta.stepId } : {})
   };
 }
 
@@ -363,6 +367,17 @@ const notificationChannels = [
     id: UNIFIEDPUSH_CHANNEL,
     isEnabled: (preferences) => Boolean(preferences?.channels?.[UNIFIEDPUSH_CHANNEL]),
     send: ({ userId, event }) => sendUnifiedPushForEvent(userId, event)
+  },
+  {
+    // Relay-paired phones: sealed with the pairing's push key and handed to the
+    // relay. Rides on the mobile channels' scope; same presence suppression.
+    id: 'mymuRelay',
+    mobile: true,
+    isEnabled: (_preferences, userId) => relayHasDevices(userId),
+    send: ({ userId, event }) => {
+      if (event?.sessionId && isUserPresentOnSession(userId, event.sessionId)) return Promise.resolve({ attempted: 0, sent: 0, suppressed: true });
+      return sendRelayPush(userId, buildApnsAlert(event));
+    }
   }
 ];
 
@@ -401,10 +416,12 @@ function notifyUserIfEnabled({ userId, event }) {
 
   const payload = buildNotificationPayload(normalizedEvent);
   for (const channel of notificationChannels) {
-    if (allowedChannels && !allowedChannels.has(channel.id)) {
+    const mobileScoped = channel.mobile && allowedChannels
+      && (allowedChannels.has(APNS_CHANNEL) || allowedChannels.has(UNIFIEDPUSH_CHANNEL));
+    if (allowedChannels && !allowedChannels.has(channel.id) && !mobileScoped) {
       continue;
     }
-    if (!channel.isEnabled(preferences)) {
+    if (!channel.isEnabled(preferences, userId)) {
       if (apnsScoped && channel.id === APNS_CHANNEL) {
         console.log('[push] dropped — APNs channel disabled', {
           userId,
@@ -523,11 +540,13 @@ function notifyNeedsInput({ userId, provider, sessionId = null, projectId = null
  * A flow waits on the person: a step needs them (`needs_you`, with the session
  * to open), the result is ready for approval (`ready`), or the step after the
  * approval has finished (`done`). Web push, desktop and
- * both mobile channels; the alert carries `flowId` so a client can open the flow.
+ * both mobile channels; the alert carries `flowId` (and `stepId` for a step) so a
+ * client can open the flow. Only ids, the flow's short title and a one-line
+ * message — never document text.
  *
- * @param {{ userId: string | number | null, flowId: string, projectId?: string | null, title: string, message: string, kind: 'needs_you' | 'ready' | 'done', sessionId?: string | null }} input
+ * @param {{ userId: string | number | null, flowId: string, stepId?: string | null, projectId?: string | null, title: string, message: string, kind: 'needs_you' | 'ready' | 'done', sessionId?: string | null }} input
  */
-function notifyFlowAttention({ userId, flowId, projectId = null, title, message, kind, sessionId = null }) {
+function notifyFlowAttention({ userId, flowId, stepId = null, projectId = null, title, message, kind, sessionId = null }) {
   notifyUserIfEnabled({
     userId,
     event: createNotificationEvent({
@@ -535,7 +554,7 @@ function notifyFlowAttention({ userId, flowId, projectId = null, title, message,
       sessionId,
       kind: 'action_required',
       code: `flow.${kind}`,
-      meta: { message, sessionName: title, flowId, projectId },
+      meta: { message, sessionName: title, flowId, stepId, projectId },
       severity: kind === 'done' ? 'info' : 'warning',
       requiresUserAction: kind !== 'done',
       dedupeKey: `flow:${flowId}:${kind}:${sessionId || 'none'}:${message}`
