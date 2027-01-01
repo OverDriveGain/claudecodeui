@@ -35,6 +35,14 @@ flowchart LR
   C <-. "sealed end to end with keys made when you scan the QR code" .-> P
 ```
 
+<p align="center">
+ <img src="../public/screenshots/mymu/shot-agents.jpg" alt="All your agents in one list" width="190">
+ <img src="../public/screenshots/mymu/shot-chat.jpg" alt="A chat with an agent" width="190">
+ <img src="../public/screenshots/mymu/shot-models.jpg" alt="Choosing another model" width="190">
+ <img src="../public/screenshots/mymu/shot-switch.jpg" alt="Switching between agents" width="190">
+</p>
+<p align="center"><em>The MyMu iPhone app in demo mode, with sample agents and chats.</em></p>
+
 ### Install and pair
 
 You need Node.js 22 or newer and Git.
