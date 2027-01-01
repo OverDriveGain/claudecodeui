@@ -29,7 +29,16 @@ Later, get a new code from **Settings → Mobile app**, or in the server folder 
 `npm run pair` (`cloudcli pair` when the server is installed as a global command).
 A code works once, for five minutes.
 
+Tutorial, videos and diagrams: [mymultibrain.app](https://mymultibrain.app).
+
 ## What happens
+
+```mermaid
+flowchart LR
+  C["Your computer<br/>this server"] -- connects out --> R(["Relay<br/>cannot read"])
+  P["Your phone<br/>MyMu app"] -- connects out --> R
+  C <-. "end-to-end encrypted" .-> P
+```
 
 The server opens one outbound connection to a relay. The phone connects to the
 same relay. Everything between the phone and this server is end-to-end

@@ -19,6 +19,55 @@
 
 ---
 
+<!-- MYMU: start (this block is ours; everything below it is upstream's README) -->
+## MyMu edition: your agents on your phone
+
+This repository is the **MyMu server**: CloudCLI UI plus phone access for the
+**MyMu** app ([mymultibrain.app](https://mymultibrain.app)). Install it on the
+computer where your coding agents run, scan one QR code with the app, and drive
+those agents from your phone, from any network. You do not open a port to the
+internet, set up a VPN or type an address.
+
+```mermaid
+flowchart LR
+  C["Your computer<br/>coding agents + MyMu server"] -- connects out --> R(["Relay<br/>passes sealed data, cannot read it"])
+  P["Your phone<br/>MyMu app"] -- connects out --> R
+  C <-. "sealed end to end with keys made when you scan the QR code" .-> P
+```
+
+### Install and pair
+
+You need Node.js 22 or newer and Git.
+
+```
+git clone https://github.com/OverDriveGain/claudecodeui.git
+cd claudecodeui
+npm install
+npm start
+```
+
+1. The first start asks `Use MyMu on your phone? (Y/n)` and shows a QR code in the terminal.
+2. Open the web UI at `http://localhost:3001` and create your account.
+3. In the MyMu app tap the QR icon on the sign-in screen, scan the code and tap **Connect**.
+
+A code works once, for five minutes. Get a new one from **Settings → Mobile app**
+or with `npm run pair`. The same page lists paired phones and revokes them.
+
+> The `npx @cloudcli-ai/cloudcli` commands further down install **upstream's**
+> package, which does not include phone access. Use the steps above for MyMu.
+
+### What MyMu adds
+
+- **Phone access by QR code** through a relay, end-to-end encrypted. Guide: [mobile-app.md](./mobile-app.md).
+- **Flows**: a writer agent and reviewer agents work on a document and you approve the result, in the web UI at `/flows` and in the app.
+- **Live agents**: attach to coding sessions that are already running and steer them.
+- **Several computers** from one app.
+
+The full list of what this edition maintains on top of upstream is in [FORK.md](../FORK.md).
+<!-- MYMU: end -->
+
+---
+
 ## Screenshots
 
 <div align="center">
