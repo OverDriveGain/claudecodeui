@@ -25,7 +25,8 @@ Google Play.
    account switcher → Add account), then scan the code.
 3. The app asks "Connect to <this computer>?" — tap Connect. Done.
 
-Later, get a new code from **Settings → Mobile app** or with `cloudcli pair`.
+Later, get a new code from **Settings → Mobile app**, or in the server folder with
+`npm run pair` (`cloudcli pair` when the server is installed as a global command).
 A code works once, for five minutes.
 
 ## What happens
