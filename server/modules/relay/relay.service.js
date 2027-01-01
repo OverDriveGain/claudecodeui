@@ -164,6 +164,8 @@ export async function sendRelayPush(userId, alert) {
   const priority = alert.kind === 'needs_input' ? 'high' : 'normal';
   if (alert.collapseId === null) note.nonce = crypto.randomBytes(4).toString('hex'); // must not collapse with the session's next push
   const res = await connector.notify(userId, note, { priority });
-  return { attempted: res.length, sent: res.filter((r) => r.ok).length, failed: res.filter((r) => !r.ok).map((r) => r.code) };
+  const result = { attempted: res.length, sent: res.filter((r) => r.ok).length, failed: res.filter((r) => !r.ok).map((r) => r.code) };
+  if (result.attempted) console.log(`[relay] push (${note.kind}): ${result.sent}/${result.attempted} accepted${result.failed.length ? ', failed: ' + result.failed.join(',') : ''}`); // never the content
+  return result;
 }
 export { keyId };
