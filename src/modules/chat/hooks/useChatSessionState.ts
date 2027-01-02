@@ -1155,14 +1155,6 @@ export function useChatSessionState({
       }
     };
     rafId = requestAnimationFrame(pin);
-    // The original's deferred scroll stays as well: animation frames do not run
-    // in a hidden tab, and there the pin above would never reach the bottom.
-    // While the pin runs this lands on a view already at the bottom.
-    setTimeout(() => {
-      if (!isUserScrolledUpRef.current) {
-        scrollToBottom();
-      }
-    }, 50);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
     };

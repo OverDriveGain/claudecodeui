@@ -201,6 +201,11 @@ describe('deferred scroll-to-bottom', () => {
   });
 
   it('still sticks to the bottom when the user has not scrolled away', async () => {
+    // MYMU: this edition pins to the bottom frame by frame (no timed scroll),
+    // so frames have to run here; they ride the fake timers.
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(0), 16) as unknown as number);
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id));
     const messages = new Map<string, NormalizedMessage[]>([
       [SESSION_A, [buildMessage(0, '2026-01-01T00:00:00.000Z')]],
     ]);
