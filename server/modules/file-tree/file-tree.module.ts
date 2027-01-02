@@ -14,16 +14,35 @@ import type {
   FileTreeProjectGateway,
   FileTreeWorkspaceGateway,
 } from '@/shared/types.js';
-import { WORKSPACES_ROOT, validateWorkspacePath } from '@/shared/utils.js';
+import {
+  WORKSPACES_ROOT,
+  readUploadMaxFileSizeMegabytes,
+  resolveReadOnlyRootPath,
+  validateWorkspacePath,
+} from '@/shared/utils.js';
 
-// Files-view upload cap. Unlike chat attachments (buffered in memory, capped at
-// 1 GB), this path streams straight to disk, so it is the escape hatch we point
-// users to for files bigger than the attachment cap — its default is
-// deliberately large (10 GB). Env-tunable (`CCUI_MAX_UPLOAD_MB`) so it can change
-// server-side with no client rebuild; clients read it from `GET /api/limits`.
-const MAXIMUM_UPLOAD_SIZE_MEGABYTES = Math.max(1, Number.parseInt(process.env.CCUI_MAX_UPLOAD_MB ?? '', 10) || 10240);
-const MAXIMUM_UPLOAD_SIZE_BYTES = MAXIMUM_UPLOAD_SIZE_MEGABYTES * 1024 * 1024;
+const BYTES_PER_MEGABYTE = 1024 * 1024;
 const MAXIMUM_UPLOAD_FILE_COUNT = 20;
+
+// MYMU: Files-view upload cap when `UPLOAD_MAX_FILE_SIZE_MB` is not set. Unlike
+// chat attachments (buffered in memory, capped at 1 GB), this path streams
+// straight to disk, so it is the escape hatch we point users to for files bigger
+// than the attachment cap — its default is deliberately large (10 GB).
+// Env-tunable (`CCUI_MAX_UPLOAD_MB`) so it can change server-side with no client
+// rebuild; clients read it from `GET /api/limits`.
+const FORK_DEFAULT_UPLOAD_SIZE_MEGABYTES = Math.max(1, Number.parseInt(process.env.CCUI_MAX_UPLOAD_MB ?? '', 10) || 10240);
+
+// Read once at startup; it feeds both multer's byte limit and the router's 400
+// message and `/upload-limits` reply. `UPLOAD_MAX_FILE_SIZE_MB` wins when it is
+// set (an invalid value warns and gives the 200 MB default); when it is unset
+// the fork's `CCUI_MAX_UPLOAD_MB` / 10 GB cap applies.
+const uploadSizeLimit = readUploadMaxFileSizeMegabytes(process.env);
+if (uploadSizeLimit.warning) {
+  console.warn(uploadSizeLimit.warning);
+}
+const maximumUploadSizeMegabytes = uploadSizeLimit.configuredValue === null
+  ? FORK_DEFAULT_UPLOAD_SIZE_MEGABYTES
+  : uploadSizeLimit.megabytes;
 
 function readFileSystemConcurrency(): number {
   const configuredConcurrency = Number.parseInt(process.env.FS_CONCURRENCY ?? '', 10);
@@ -78,6 +97,7 @@ const fileTreeProjects: FileTreeProjectGateway = {
 const fileTreeWorkspace: FileTreeWorkspaceGateway = {
   rootPath: WORKSPACES_ROOT,
   validatePath: (candidatePath) => validateWorkspacePath(candidatePath),
+  resolveReadOnlyRootPath: (candidatePath) => resolveReadOnlyRootPath(candidatePath),
 };
 
 const fileTreeLogger: FileTreeLogger = {
@@ -101,7 +121,7 @@ const fileUploadMiddleware = multer({
     },
   }),
   limits: {
-    fileSize: MAXIMUM_UPLOAD_SIZE_BYTES,
+    fileSize: maximumUploadSizeMegabytes * BYTES_PER_MEGABYTE,
     files: MAXIMUM_UPLOAD_FILE_COUNT,
   },
 }).array('files', MAXIMUM_UPLOAD_FILE_COUNT);
@@ -114,7 +134,7 @@ export const fileTreeRoutes = createFileTreeRouter(
   fileTreeServices,
   fileUploadMiddleware,
   {
-    maximumFileSizeMegabytes: MAXIMUM_UPLOAD_SIZE_MEGABYTES,
+    maximumFileSizeMegabytes: maximumUploadSizeMegabytes,
     maximumFileCount: MAXIMUM_UPLOAD_FILE_COUNT,
   },
   fileTreeLogger,

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-import type { Project } from '../types/app';
+import type { Project } from '@/shared/types';
 
 /**
  * Multi-host focus — hide one host's agents from the left panel so you can

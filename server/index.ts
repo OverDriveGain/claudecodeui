@@ -12,13 +12,21 @@ import http from 'http';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 
-import { AppError, findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
+import {
+    AppError,
+    findApplicationRoot,
+    getModuleDirectory,
+    IS_PLATFORM,
+    readUploadMaxFileSizeMegabytes,
+    terminalTextStyles,
+} from '@/shared/utils.js';
 import {
     closeSessionsWatcher,
     initializeSessionsWatcher,
     providerRuntimeService,
+    reapOrphanedOpenCodeServers,
 } from '@/modules/providers/index.js';
-import { createWebSocketServer, setRelayDependencies } from '@/modules/websocket/index.js';
+import { chatRunRegistry, createWebSocketServer, setRelayDependencies } from '@/modules/websocket/index.js';
 // MYMU: phone access through the MyMu relay (QR pairing, end-to-end encrypted)
 import { askPhoneAccessOnce, createRelayRoutes, ensureLocalToken, printPairingQr, startRelayConnector } from '@/modules/relay/index.js';
 import { flowsRoutes, resumeFlowsAfterRestart, setFlowRelayDependencies } from '@/modules/flows/index.js';
@@ -36,13 +44,14 @@ import {
 import { taskmasterRoutes } from './modules/taskmaster/index.js';
 import { commandsRoutes } from './modules/commands/index.js';
 import { settingsRoutes } from './modules/settings/index.js';
-import { createSystemModule } from './modules/system/index.js';
+import { createSystemModule, keepAwakeService } from './modules/system/index.js';
 import { createAgentModule } from './modules/agent/index.js';
 import projectModuleRoutes from './modules/projects/projects.routes.js';
 import notificationRoutes from './modules/notifications/notifications.routes.js';
 import pushRoutes from './modules/notifications/push.routes.js';
 import { userRoutes } from './modules/user/index.js';
 import { adminRoutes } from './modules/admin/index.js';
+import { starPromptRoutes } from './modules/star-prompt/index.js';
 import {
     getPluginPort,
     pluginsRoutes,
@@ -51,12 +60,23 @@ import {
 } from './modules/plugins/index.js';
 import providerRoutes from './modules/providers/provider.routes.js';
 import { voiceRoutes } from './modules/voice/index.js';
+import {
+    closeScheduledMessageDispatcher,
+    initializeScheduledMessageDispatcher,
+    scheduledMessagesRoutes,
+} from './modules/scheduled-messages/index.js';
 import browserUseRoutes from './modules/browser-use/browser-use.routes.js';
 import { assetsRoutes } from './modules/assets/index.js';
 import { fileTreeRoutes } from './modules/file-tree/index.js';
 import { worktreesRoutes } from './modules/worktrees/index.js';
 import browserUseMcpRoutes from './modules/browser-use/browser-use-mcp.routes.js';
 import { browserUseService } from './modules/browser-use/browser-use.service.js';
+import {
+    createBrowserUseApiAuthentication,
+    createBrowserUseViewerRateLimit,
+    createBrowserUseViewerWebSocketAuthentication,
+    VIEWER_COOKIE_NAME,
+} from './modules/browser-use/index.js';
 import { initializeDatabase, sessionsDb } from './modules/database/index.js';
 import { configureWebPush } from './modules/notifications/index.js';
 // MYMU: remote-control proxy (live relay agents)
@@ -153,6 +173,7 @@ const queryClaude = providerRuntimeService.getRunner('claude');
 const queryCursor = providerRuntimeService.getRunner('cursor');
 const queryCodex = providerRuntimeService.getRunner('codex');
 const queryOpenCode = providerRuntimeService.getRunner('opencode');
+const queryAntigravity = providerRuntimeService.getRunner('antigravity');
 const gitRoutes = createGitModule({
     queryClaude,
     queryCursor,
@@ -162,7 +183,18 @@ const agentRoutes = createAgentModule({
     queryCursor,
     queryCodex,
     queryOpenCode,
+    queryAntigravity,
 });
+const authenticateBrowserUseViewer = createBrowserUseViewerWebSocketAuthentication(
+    (sessionId, grant) => browserUseService.hasViewerAccess(sessionId, grant),
+    VIEWER_COOKIE_NAME,
+);
+const limitBrowserUseViewerTickets = createBrowserUseViewerRateLimit();
+const authenticateBrowserUse = createBrowserUseApiAuthentication(
+    authenticateToken,
+    (sessionId, grant) => browserUseService.hasViewerAccess(sessionId, grant),
+    VIEWER_COOKIE_NAME,
+);
 
 // Single WebSocket server that handles chat, shell, and plugin proxy paths.
 // MYMU: wire the remote-control proxy into the chat gateway (root file may
@@ -218,6 +250,9 @@ setFlowRelayDependencies({
     },
 });
 
+// A completed run stays subscribable while its session's background work
+// (agents, workflows, backgrounded commands) is still reporting through it.
+chatRunRegistry.setRetentionGuard((sessionId) => providerRuntimeService.hasBackgroundWork(sessionId));
 
 const wss = createWebSocketServer(server, {
     verifyClient: {
@@ -238,24 +273,34 @@ const wss = createWebSocketServer(server, {
         },
     },
     getPluginPort,
+    browserUseViewer: (ws, pathname) => browserUseService.handleViewerWebSocket(ws, pathname),
+    authenticateBrowserUseViewer,
 });
 
-// Make WebSocket server available to routes
-app.locals.wss = wss;
-
 app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'X-Auth-Error'] }));
-app.use(express.json({
-    limit: '50mb',
-    type: (req) => {
-        // Skip multipart/form-data requests (for file uploads like images)
-        const contentType = req.headers['content-type'] || '';
-        if (contentType.includes('multipart/form-data')) {
-            return false;
-        }
-        return contentType.includes('json');
-    }
-}));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+function createBodyParsers(limit: string) {
+    return [
+        express.json({
+            limit,
+            type: (req) => {
+                // Skip multipart/form-data requests (for file uploads like images)
+                const contentType = req.headers['content-type'] || '';
+                if (contentType.includes('multipart/form-data')) {
+                    return false;
+                }
+                return contentType.includes('json');
+            }
+        }),
+        express.urlencoded({ limit, extended: true }),
+    ];
+}
+
+// Bodies are parsed only after a route's auth check, so an unauthenticated
+// client cannot make the server buffer and parse a 50 MB payload. Routes that
+// check credentials themselves get a small cap instead.
+const parseAuthenticatedBody = createBodyParsers('50mb');
+const parsePublicBody = createBodyParsers('1mb');
 
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
@@ -270,13 +315,27 @@ app.get('/health', (req, res) => {
 // MYMU: agent identity registry — machine publishers (agent supervisors) bind
 // relay session ids to agent names. Own bearer secret (RC_IDENTITY_TOKEN), no
 // user JWT, so it is mounted ahead of the optional API-key gate.
-app.use('/api/agent-identity', agentIdentityRoutes);
+app.use('/api/agent-identity', parsePublicBody, agentIdentityRoutes);
 
 // Optional API key validation (if configured)
 app.use('/api', validateApiKey);
 
 // Authentication routes (public)
-app.use('/api/auth', authRoutes);
+app.use('/api/auth', parsePublicBody, authRoutes);
+
+// MYMU: the fork routers mounted on `/api` below (MyMu, relay, remote files)
+// check the token inside their own handlers, so they cannot take
+// `parseAuthenticatedBody` at a mount. Their body-reading routes get it here, behind the same auth check, so
+// an unauthenticated client still cannot make the server buffer a big payload.
+// (Registered before those routers; a second authenticateToken pass in the
+// router itself is harmless.)
+const parseForkRouteBody = [authenticateToken, ...parseAuthenticatedBody];
+app.put('/api/agent-start-command', parseForkRouteBody);
+app.put('/api/mobile/settings', parseForkRouteBody);
+app.put('/api/projects/:projectId/file', parseForkRouteBody);
+app.post('/api/file-tree/projects/:projectId/files/create', parseForkRouteBody);
+app.put('/api/file-tree/projects/:projectId/files/rename', parseForkRouteBody);
+app.delete('/api/file-tree/projects/:projectId/files', parseForkRouteBody);
 
 // MYMU: MyMu module routes (/api/version — unauthenticated by design, see module)
 app.use('/api', createMymuRoutes(authenticateToken));
@@ -290,62 +349,72 @@ app.use('/api', createRelayRoutes(authenticateToken));
 // implementations (remote:cse_ awareness, sudo-aware cross-user reads) win.
 registerRemoteFileRoutes(app, authenticateToken);
 
-app.use('/api/file-tree', authenticateToken, fileTreeRoutes);
+app.use('/api/file-tree', authenticateToken, parseAuthenticatedBody, fileTreeRoutes);
 
 // Projects API Routes (protected)
-app.use('/api/projects', authenticateToken, projectModuleRoutes);
+app.use('/api/projects', authenticateToken, parseAuthenticatedBody, projectModuleRoutes);
 
 // Chat attachment upload/serving (global ~/.cloudcli/assets store, protected)
-app.use('/api/assets', authenticateToken, assetsRoutes);
+app.use('/api/assets', authenticateToken, parseAuthenticatedBody, assetsRoutes);
 
 // Git API Routes (protected)
-app.use('/api/git', authenticateToken, gitRoutes);
+app.use('/api/git', authenticateToken, parseAuthenticatedBody, gitRoutes);
 
 // Git worktree management (protected)
-app.use('/api/worktrees', authenticateToken, worktreesRoutes);
+app.use('/api/worktrees', authenticateToken, parseAuthenticatedBody, worktreesRoutes);
 
 // TaskMaster API Routes (protected)
-app.use('/api/taskmaster', authenticateToken, taskmasterRoutes);
+app.use('/api/taskmaster', authenticateToken, parseAuthenticatedBody, taskmasterRoutes);
 
 // Commands API Routes (protected)
-app.use('/api/commands', authenticateToken, commandsRoutes);
+app.use('/api/commands', authenticateToken, parseAuthenticatedBody, commandsRoutes);
 
 // Settings API Routes (protected)
-app.use('/api/settings', authenticateToken, settingsRoutes);
+app.use('/api/settings', authenticateToken, parseAuthenticatedBody, settingsRoutes);
 
-app.use('/api/system', authenticateToken, systemRoutes);
+app.use('/api/system', authenticateToken, parseAuthenticatedBody, systemRoutes);
 
-app.use('/api/notifications', authenticateToken, notificationRoutes);
-app.use('/api/push', authenticateToken, pushRoutes);
+app.use('/api/notifications', authenticateToken, parseAuthenticatedBody, notificationRoutes);
+app.use('/api/push', authenticateToken, parseAuthenticatedBody, pushRoutes);
 
 // User API Routes (protected)
-app.use('/api/user', authenticateToken, userRoutes);
+app.use('/api/user', authenticateToken, parseAuthenticatedBody, userRoutes);
+
+// GitHub star prompt (protected)
+app.use('/api/star-prompt', authenticateToken, parseAuthenticatedBody, starPromptRoutes);
 
 // Owner-only user administration (create user / reset password → one-time password).
-app.use('/api/admin', authenticateToken, adminRoutes);
+app.use('/api/admin', authenticateToken, parseAuthenticatedBody, adminRoutes);
 
 // MYMU: deployment-global agent → host assignments (FORK.md S5)
-app.use('/api/agent-hosts', authenticateToken, agentHostsRoutes);
+app.use('/api/agent-hosts', authenticateToken, parseAuthenticatedBody, agentHostsRoutes);
 
 // Plugins API Routes (protected)
-app.use('/api/plugins', authenticateToken, pluginsRoutes);
+app.use('/api/plugins', authenticateToken, parseAuthenticatedBody, pluginsRoutes);
 
 // Browser MCP bridge API (local token protected)
-app.use('/api/browser-use-mcp', browserUseMcpRoutes);
+app.use('/api/browser-use-mcp', parsePublicBody, browserUseMcpRoutes);
 
 // Browser API Routes (protected)
-app.use('/api/browser-use', authenticateToken, browserUseRoutes);
+app.use(
+    '/api/browser-use',
+    limitBrowserUseViewerTickets,
+    authenticateBrowserUse,
+    parseAuthenticatedBody,
+    browserUseRoutes,
+);
 
 // Unified provider MCP routes (protected)
-app.use('/api/providers', authenticateToken, providerRoutes);
+app.use('/api/providers', authenticateToken, parseAuthenticatedBody, providerRoutes);
+app.use('/api/scheduled-messages', authenticateToken, parseAuthenticatedBody, scheduledMessagesRoutes);
 
 // Agent API Routes (uses API key authentication)
-app.use('/api/agent', agentRoutes);
+app.use('/api/agent', parsePublicBody, agentRoutes);
 
-app.use('/api/voice', authenticateToken, voiceRoutes);
+app.use('/api/voice', authenticateToken, parseAuthenticatedBody, voiceRoutes);
 
 // MYMU: projects with PROJECT.md and writer/reviewer flows.
-app.use('/api/flows', authenticateToken, flowsRoutes);
+app.use('/api/flows', authenticateToken, parseAuthenticatedBody, flowsRoutes);
 
 // Serve public files (like api-docs.html)
 app.use(express.static(path.join(APP_ROOT, 'public')));
@@ -375,7 +444,12 @@ app.use(express.static(path.join(APP_ROOT, 'dist'), {
 // server env + restart and NO client/app resubmission. Unauthenticated: it is
 // just the effective numbers, needed by the composer before any upload.
 app.get('/api/limits', (_req: express.Request, res: express.Response) => {
-    const uploadMb = Math.max(1, Number.parseInt(process.env.CCUI_MAX_UPLOAD_MB ?? '', 10) || 10240);
+    // Same rule as the File Tree module: `UPLOAD_MAX_FILE_SIZE_MB` when set,
+    // otherwise the fork's `CCUI_MAX_UPLOAD_MB` / 10 GB cap.
+    const configuredUploadLimit = readUploadMaxFileSizeMegabytes(process.env);
+    const uploadMb = configuredUploadLimit.configuredValue === null
+        ? Math.max(1, Number.parseInt(process.env.CCUI_MAX_UPLOAD_MB ?? '', 10) || 10240)
+        : configuredUploadLimit.megabytes;
     res.json({
         attachmentBytes: MAX_INCOMING_FILE_BYTES,
         attachmentMB: Math.floor(MAX_INCOMING_FILE_BYTES / (1024 * 1024)),
@@ -421,6 +495,22 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
         code: err.code,
         message: err.message,
         details: err.details,
+      },
+    });
+  }
+
+  // body-parser rejects oversized or malformed bodies with a client-safe http-error.
+  if (
+    typeof err === 'object' && err !== null
+    && 'expose' in err && err.expose === true
+    && 'status' in err && typeof err.status === 'number' && err.status >= 400 && err.status < 500
+    && 'type' in err && typeof err.type === 'string'
+  ) {
+    return res.status(err.status).json({
+      success: false,
+      error: {
+        code: err.type === 'entity.too.large' ? 'PAYLOAD_TOO_LARGE' : 'INVALID_REQUEST_BODY',
+        message: err.type === 'entity.too.large' ? 'Request body is too large' : 'Request body could not be parsed',
       },
     });
   }
@@ -492,6 +582,10 @@ async function startServer() {
         // Initialize authentication database
         await initializeDatabase();
 
+        // Reads the saved "keep this computer awake while agents work" choice
+        // before any run can start.
+        keepAwakeService.initialize();
+
         // Configure Web Push (VAPID keys)
         configureWebPush();
 
@@ -536,8 +630,23 @@ async function startServer() {
             console.log(`${terminalTextStyles.tip('[TIP]')}  Run "cloudcli status" for full configuration details`);
             console.log('');
 
+            // OpenCode turn servers a killed CloudCLI process left behind keep
+            // running until stopped; this is the first chance to do so.
+            void reapOrphanedOpenCodeServers()
+                .then((count) => {
+                    if (count > 0) {
+                        console.log(`${terminalTextStyles.info('[INFO]')} Stopped ${count} OpenCode server(s) left running by an earlier CloudCLI process`);
+                    }
+                })
+                .catch((error) => {
+                    console.warn('[WARN] Could not check for leftover OpenCode servers:', getErrorMessage(error));
+                });
+
             // Start watching the projects folder for changes
             await initializeSessionsWatcher();
+            // Sends anything that came due while the server was not running,
+            // then keeps polling.
+            initializeScheduledMessageDispatcher(providerRuntimeService);
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {
@@ -546,8 +655,10 @@ async function startServer() {
         });
 
         await closeSessionsWatcher();
+        closeScheduledMessageDispatcher();
         // Clean up plugin processes on shutdown
         const shutdownRuntimeServices = async () => {
+            keepAwakeService.shutdown();
             try {
                 await browserUseService.stopAllSessions();
             } catch (err) {

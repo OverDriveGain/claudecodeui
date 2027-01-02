@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ChevronRight, Workflow } from 'lucide-react';
 
-import { errorText } from '../../utils/readError';
+import { errorText } from '@/utils/readError';
 
 import { flowsApi } from './api';
 import { plural } from './flowLabels';

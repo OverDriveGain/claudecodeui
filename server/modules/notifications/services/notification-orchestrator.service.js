@@ -7,6 +7,7 @@ import { isUserPresentOnSession } from '@/modules/notifications/services/session
 // MYMU: devices paired through the relay get sealed pushes (no per-server push keys)
 import { relayHasDevices, sendRelayPush } from '@/modules/relay/index.js';
 import { UNIFIEDPUSH_CHANNEL, sendUnifiedPushToUser } from '@/modules/notifications/services/unifiedpush.service.js';
+import { webhookNotificationsService } from '@/modules/notifications/services/webhook-notifications.service.js';
 
 const PREVIEW_MAX = 140;
 
@@ -200,6 +201,45 @@ function buildNotificationPayload(event) {
   };
 }
 
+// A push endpoint URL embeds the device's push token, so logs name only its host.
+function describePushService(endpoint) {
+  try {
+    return new URL(endpoint).host;
+  } catch {
+    return 'unknown push service';
+  }
+}
+
+const MAX_LOGGED_PUSH_RESPONSE_LENGTH = 200;
+
+// Push services explain a rejection in the response body, e.g. Apple's {"reason":"BadJwtToken"}.
+// Network failures have no status code and are described by their error message instead.
+function describePushFailure(reason, endpoint) {
+  const statusCode = reason?.statusCode;
+  const detail = statusCode
+    ? `HTTP ${statusCode} ${typeof reason.body === 'string' ? reason.body : ''}`
+    : normalizeErrorMessage(reason);
+  const redactedDetail = endpoint ? detail.split(endpoint).join('<endpoint>') : detail;
+
+  // The body comes from whichever host the subscription names, so line breaks, terminal escapes
+  // and invisible format characters (such as U+202E, which reorders the rest of a line) are
+  // flattened to keep it on one plain log line.
+  const flattenedDetail = redactedDetail.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim();
+  // Array.from() splits by code point, so the cut never leaves half of a surrogate pair. A code
+  // point takes at most two UTF-16 units, so slicing to twice the limit first only keeps a huge
+  // body cheap and does not change the result.
+  return Array.from(flattenedDetail.slice(0, 2 * MAX_LOGGED_PUSH_RESPONSE_LENGTH))
+    .slice(0, MAX_LOGGED_PUSH_RESPONSE_LENGTH)
+    .join('');
+}
+
+// web-push sets no timeout of its own, so a push service that never answers would keep the whole
+// batch from settling: no failure would be logged and no expired subscription removed. Its
+// `timeout` option is an idle-socket timeout, not a limit on the whole request: a request whose
+// socket stays silent this long fails as "Socket timeout" (a stalled TLS handshake took about
+// twice as long when measured), while a service that keeps sending bytes is not cut off.
+const WEB_PUSH_REQUEST_TIMEOUT_MS = 30000;
+
 function sendWebPushPayload(userId, payload) {
   const subscriptions = pushSubscriptionsDb.getSubscriptions(userId);
   if (!subscriptions.length) return Promise.resolve();
@@ -215,16 +255,23 @@ function sendWebPushPayload(userId, payload) {
             auth: sub.keys_auth
           }
         },
-        serializedPayload
+        serializedPayload,
+        { timeout: WEB_PUSH_REQUEST_TIMEOUT_MS }
       )
     )
   ).then((results) => {
     results.forEach((result, index) => {
       if (result.status === 'rejected') {
+        const { endpoint } = subscriptions[index];
         const statusCode = result.reason?.statusCode;
+        // 404/410: the push service no longer knows this subscription, so forget it quietly.
         if (statusCode === 410 || statusCode === 404) {
-          pushSubscriptionsDb.removeSubscription(subscriptions[index].endpoint);
+          pushSubscriptionsDb.removeSubscription(endpoint);
+          return;
         }
+        console.warn(
+          `[WebPush] Delivery to ${describePushService(endpoint)} failed for user ${userId}: ${describePushFailure(result.reason, endpoint)}`
+        );
       }
     });
   });
@@ -378,6 +425,19 @@ const notificationChannels = [
       if (event?.sessionId && isUserPresentOnSession(userId, event.sessionId)) return Promise.resolve({ attempted: 0, sent: 0, suppressed: true });
       return sendRelayPush(userId, buildApnsAlert(event));
     }
+  },
+  {
+    id: 'webhook',
+    // Gated by the webhook endpoint row's own `enabled` flag instead of
+    // preferences.channels, which the Settings client rewrites with only its
+    // known keys. The channel sends run lifecycle events only.
+    isEnabled: () => true,
+    // The dedupe window keeps a person from being pinged twice, but it also
+    // swallows a second run of the same session that ends the same way within
+    // 20 s. Each run reports its end once at the source, and receivers dedupe
+    // on the event id, so every run is sent.
+    bypassesDedupe: true,
+    send: ({ userId, event }) => webhookNotificationsService.sendForEvent({ userId, event })
   }
 ];
 
@@ -401,13 +461,11 @@ function notifyUserIfEnabled({ userId, event }) {
     }
     return;
   }
-  if (isDuplicate(normalizedEvent)) {
-    if (apnsScoped) {
-      console.log('[push] dropped — duplicate within dedupe window', {
-        userId, sessionId: normalizedEvent.sessionId || null,
-      });
-    }
-    return;
+  const duplicate = isDuplicate(normalizedEvent);
+  if (duplicate && apnsScoped) {
+    console.log('[push] dropped — duplicate within dedupe window', {
+      userId, sessionId: normalizedEvent.sessionId || null,
+    });
   }
 
   const allowedChannels = Array.isArray(normalizedEvent.channels)
@@ -419,6 +477,9 @@ function notifyUserIfEnabled({ userId, event }) {
     const mobileScoped = channel.mobile && allowedChannels
       && (allowedChannels.has(APNS_CHANNEL) || allowedChannels.has(UNIFIEDPUSH_CHANNEL));
     if (allowedChannels && !allowedChannels.has(channel.id) && !mobileScoped) {
+      continue;
+    }
+    if (duplicate && !channel.bypassesDedupe) {
       continue;
     }
     if (!channel.isEnabled(preferences, userId)) {
@@ -440,6 +501,15 @@ function notifyUserIfEnabled({ userId, event }) {
   }
 }
 
+/**
+ * @param {{
+ *   userId: string | number | null,
+ *   provider: string,
+ *   sessionId?: string | null,
+ *   stopReason?: string,
+ *   sessionName?: string | null
+ * }} input
+ */
 function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'completed', sessionName = null }) {
   notifyUserIfEnabled({
     userId,
@@ -456,11 +526,41 @@ function notifyRunStopped({ userId, provider, sessionId = null, stopReason = 'co
 }
 
 /**
+ * Tells the user that a tool waits for their approval, through every channel
+ * they enabled.
+ *
+ * @param {object} input
+ * @param {string | number | null} input.userId - Owner of the run; nothing is sent without one.
+ * @param {string} input.provider - Provider whose tool waits.
+ * @param {string | null} [input.sessionId] - App session id the notification opens.
+ * @param {string} input.requestId - Id of the approval request; each request is reported once.
+ * @param {string} input.toolName - Tool the approval is for.
+ * @param {unknown} [input.toolInput] - The tool's input, when known.
+ * @param {string | null} [input.sessionName] - Session title; looked up from the session when absent.
+ */
+function notifyApprovalRequired({ userId, provider, sessionId = null, requestId, toolName, toolInput = null, sessionName = null }) {
+  notifyUserIfEnabled({
+    userId,
+    event: createNotificationEvent({
+      provider,
+      sessionId,
+      kind: 'action_required',
+      code: 'permission.required',
+      meta: { toolName, toolInput, sessionName }, // MYMU: the input lets the phone alert say what is asked
+      severity: 'warning',
+      requiresUserAction: true,
+      dedupeKey: `${provider}:permission:${sessionId || 'none'}:${requestId}`
+    })
+  });
+}
+
+/**
  * Reports background work that finished after its turn had already completed.
  *
  * Uses the `stop` kind so it rides the existing "run stopped" preference rather
  * than needing a new opt-in that would default to off. No explicit dedupeKey, so
- * the default composite key collapses repeats inside the dedupe window.
+ * the default composite key collapses repeats inside the dedupe window (on the
+ * channels that dedupe; the webhook sends each).
  */
 function notifyBackgroundWorkCompleted({ userId, provider, sessionId = null, sessionName = null }) {
   notifyUserIfEnabled({
@@ -562,6 +662,16 @@ function notifyFlowAttention({ userId, flowId, stepId = null, projectId = null, 
   });
 }
 
+/**
+ * Reports a failed agent run through every channel the user enabled.
+ *
+ * @param {object} input
+ * @param {string | number | null} input.userId - Owner of the run; nothing is sent without one.
+ * @param {string} input.provider - Provider whose run failed.
+ * @param {string | null} [input.sessionId] - App session id the notification opens.
+ * @param {unknown} input.error - Error or message text; repeats of the same text are deduplicated.
+ * @param {string | null} [input.sessionName] - Session title; looked up from the session when absent.
+ */
 function notifyRunFailed({ userId, provider, sessionId = null, error, sessionName = null }) {
   const errorMessage = normalizeErrorMessage(error);
 
@@ -583,6 +693,7 @@ export {
   buildNotificationPayload,
   createNotificationEvent,
   notifyUserIfEnabled,
+  notifyApprovalRequired,
   notifyRunStopped,
   notifyRunFailed,
   notifyNeedsInput,

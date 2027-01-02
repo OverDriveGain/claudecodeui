@@ -1,4 +1,4 @@
-import type { Project } from '../types/app';
+import type { Project } from '@/shared/types';
 
 /**
  * Stable identity for a remote-control agent, used as the key for the per-user

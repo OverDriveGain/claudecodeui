@@ -13,7 +13,7 @@ test('a missing project folder is reported plainly and nothing is spawned', asyn
   const context = {
     resolveProviderSessionId: () => null,
     resolveResumeModel: async () => { resumeModelCalls += 1; return null; },
-  };
+  } as unknown as Parameters<typeof queryClaudeSDK>[3];
 
   await queryClaudeSDK('hello', { cwd: '/nonexistent/mymu-deleted-project' }, ws, context);
 

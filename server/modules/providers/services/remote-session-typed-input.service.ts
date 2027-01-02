@@ -61,6 +61,7 @@ const defaultDependencies: TypedInputDependencies = {
 // also treats as invisible. ZWJ/ZWNJ and variation selectors are kept (the
 // CLI keeps them too: emoji sequences, Persian script).
 const INVISIBLE_CHARACTERS = /[\p{Default_Ignorable_Code_Point}\u{FFF9}-\u{FFFB}\u{16FE4}\u{2800}\u{1D159}\u{13441}\u{13442}\u{FFFC}]/gu;
+// eslint-disable-next-line no-misleading-character-class -- single code points listed on purpose
 const KEPT_IGNORABLES = /^[\u{200C}\u{200D}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}]$/u;
 // Control characters other than tab and line feed. ESC especially: it could
 // end bracketed paste early and turn the rest of the prompt into keystrokes.

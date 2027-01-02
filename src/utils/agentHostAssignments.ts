@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-import { authenticatedFetch } from './api';
+import { authenticatedFetch } from '@/shared/api';
 
 /**
  * Agent → host assignments (2026-07-26): live agents never move

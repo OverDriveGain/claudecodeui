@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 import { ChevronLeft } from 'lucide-react';
 
-import LLMProviderLogo from '../../llm-provider-logo/LLMProviderLogo';
-import { cn } from '../../../lib/utils';
+import { LLMProviderLogo } from '@/shared/ui';
+import { cn } from '@/shared/utils';
 import { TONE_TEXT, type Tone } from '../flowLabels';
 
 /** Red box with the server's own words; renders nothing for an empty message. */

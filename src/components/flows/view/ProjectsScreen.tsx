@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronRight, Plus } from 'lucide-react';
 
-import { Button, Input } from '../../../shared/view/ui';
-import { errorText } from '../../../utils/readError';
+import { Button, Input } from '@/shared/ui';
+import { errorText } from '@/utils/readError';
 import { flowsApi } from '../api';
 import { plural, shortPath } from '../flowLabels';
 import type { FlowProject } from '../types';

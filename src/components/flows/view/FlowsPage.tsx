@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from 'react-router-dom';
 
-import MobileMenuButton from '../../main-content/view/subcomponents/MobileMenuButton';
+import MobileMenuButton from '@/modules/project-workspace/MobileMenuButton';
 
 import FlowScreen from './FlowScreen';
 import NewFlowScreen from './NewFlowScreen';

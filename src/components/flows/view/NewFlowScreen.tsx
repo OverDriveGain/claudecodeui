@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import { Button, Input } from '../../../shared/view/ui';
-import { providerDisplayName } from '../../../utils/liveAgents';
-import { errorText } from '../../../utils/readError';
+import { Button, Input } from '@/shared/ui';
+import { providerDisplayName } from '@/utils/liveAgents';
+import { errorText } from '@/utils/readError';
 import { flowsApi } from '../api';
 import { knowledgeOrigin, reviewerHint, startHint } from '../flowLabels';
 import type { FlowParticipantInput, FlowProject, FlowProviderOption, FlowSessionOption } from '../types';

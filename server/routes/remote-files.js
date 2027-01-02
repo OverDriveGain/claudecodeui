@@ -97,6 +97,7 @@ function validatePathInProject(projectRoot, targetPath) {
     return { valid: true, resolved };
 }
 
+// oxlint-disable-next-line oxc/only-used-in-recursion -- kept for callers that pass it
 async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showHidden = true, dirDev = null) {
     // Device id of the directory being listed — used to detect mount boundaries.
     // Network mounts (rclone/NFS/SMB) inside a project make the eager walk crawl

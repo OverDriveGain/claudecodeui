@@ -72,6 +72,58 @@ test('createSession reactivates archived rows when the session becomes active ag
   });
 });
 
+test("createSession leaves an archived row archived when the transcript has not changed", async () => {
+  await withIsolatedDatabase(() => {
+    const createdAt = "2026-07-18T09:00:00.000Z";
+    const updatedAt = "2026-07-18T10:00:00.000Z";
+    const jsonlPath = "/transcripts/session-untouched.jsonl";
+
+    sessionsDb.createSession("session-untouched", "claude", "/workspace/demo-project", "A Name", createdAt, updatedAt, jsonlPath);
+    sessionsDb.updateSessionIsArchived("session-untouched", true);
+
+    // A full rescan re-indexes every transcript created since the last scan,
+    // changed or not, and hands over the timestamps the file still carries.
+    sessionsDb.createSession("session-untouched", "claude", "/workspace/demo-project", "A Name", createdAt, updatedAt, jsonlPath);
+
+    assert.equal(sessionsDb.getSessionById("session-untouched")?.isArchived, 1);
+    assert.equal(sessionsDb.getArchivedSessions().length, 1);
+    assert.equal(sessionsDb.getAllSessions().length, 0);
+
+    // Actually writing to the session again still brings it back.
+    sessionsDb.createSession("session-untouched", "claude", "/workspace/demo-project", "A Name", createdAt, "2026-07-18T11:00:00.000Z", jsonlPath);
+
+    assert.equal(sessionsDb.getSessionById("session-untouched")?.isArchived, 0);
+  });
+});
+
+test("the upsert path counts an omitted timestamp as activity", async () => {
+  await withIsolatedDatabase(() => {
+    // An app-created row carries no provider id, so indexing it takes the
+    // INSERT ... ON CONFLICT branch rather than the UPDATE above. Its
+    // updated_at is CURRENT_TIMESTAMP, which resolves to whole seconds, so a
+    // call in the same second is not *newer* -- the omitted timestamp itself
+    // has to be what reactivates the row.
+    sessionsDb.createAppSession("session-legacy", "claude", "/workspace/demo-project");
+    sessionsDb.updateSessionIsArchived("session-legacy", true);
+
+    sessionsDb.createSession("session-legacy", "claude", "/workspace/demo-project", "Indexed Name");
+
+    assert.equal(sessionsDb.getSessionById("session-legacy")?.isArchived, 0);
+  });
+});
+
+test("the upsert path leaves an archived row alone for a transcript older than it", async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession("session-stale", "claude", "/workspace/demo-project");
+    sessionsDb.updateSessionIsArchived("session-stale", true);
+
+    sessionsDb.createSession("session-stale", "claude", "/workspace/demo-project", "Indexed Name", "2026-07-18T09:00:00.000Z", "2026-07-18T10:00:00.000Z", "/transcripts/session-stale.jsonl");
+
+    assert.equal(sessionsDb.getSessionById("session-stale")?.isArchived, 1);
+  });
+});
+
+
 test('repository reads normalize SQLite UTC timestamps to ISO strings', async () => {
   await withIsolatedDatabase(() => {
     sessionsDb.createAppSession('session-timezone', 'claude', '/workspace/demo-project');
@@ -112,5 +164,104 @@ test('recent sessions are globally ordered, paginated, and limited to visible co
       secondPage.sessions.map((session) => session.session_id),
       ['session-middle', 'session-oldest'],
     );
+  });
+});
+
+test('getLatestProjectSelection reads the newest session of that provider in the project', async () => {
+  await withIsolatedDatabase(() => {
+    const project = '/workspace/demo-project';
+    sessionsDb.createSession('session-old', 'claude', project, 'Old', '2026-07-18T09:00:00.000Z', '2026-07-18T09:00:00.000Z');
+    sessionsDb.createSession('session-new', 'claude', project, 'New', '2026-07-18T10:00:00.000Z', '2026-07-18T10:00:00.000Z');
+    sessionsDb.createSession('session-codex', 'codex', project, 'Codex', '2026-07-18T11:00:00.000Z', '2026-07-18T11:00:00.000Z');
+    sessionsDb.createSession('session-other', 'claude', '/workspace/other', 'Other', '2026-07-18T12:00:00.000Z', '2026-07-18T12:00:00.000Z');
+    sessionsDb.setSessionModel('session-old', 'sonnet');
+    sessionsDb.setSessionModel('session-new', 'opus');
+    sessionsDb.setSessionEffort('session-new', 'high');
+    sessionsDb.setSessionPermissionMode('session-new', 'acceptEdits');
+    sessionsDb.setSessionModel('session-codex', 'gpt-5.4');
+    sessionsDb.setSessionModel('session-other', 'haiku');
+
+    assert.deepEqual({ ...sessionsDb.getLatestProjectSelection(project, 'claude') }, {
+      model: 'opus',
+      effort: 'high',
+      permission_mode: 'acceptEdits',
+    });
+    assert.equal(sessionsDb.getLatestProjectSelection(project, 'cursor'), null);
+
+    sessionsDb.updateSessionIsArchived('session-new', true);
+    assert.equal(sessionsDb.getLatestProjectSelection(project, 'claude')?.model, 'sonnet');
+  });
+});
+
+test('a fork keeps the permission mode of the session it was branched from', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createForkedSession({
+      sessionId: 'fork', provider: 'claude', projectPath: '/workspace/demo-project', customName: 'Fork',
+      providerSessionId: 'native-fork', jsonlPath: '/transcripts/fork.jsonl', forkedFromSessionId: 'source',
+      model: 'opus', effort: 'high', permissionMode: 'plan',
+    });
+    assert.equal(sessionsDb.getSessionById('fork')?.permission_mode, 'plan');
+  });
+});
+
+test('a title read from a transcript the chat has since left is not adopted', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-cleared', 'claude', '/workspace/demo-project', 'Look into the most', true);
+    sessionsDb.assignProviderSessionId('app-cleared', 'claude-before-clear');
+    // The chat is cleared while its old transcript is being read.
+    sessionsDb.detachProviderSession('app-cleared');
+
+    assert.equal(sessionsDb.adoptProviderSessionTitle('app-cleared', 'claude-before-clear', 'The old topic'), false);
+
+    // The next run's own title still gets its chance.
+    sessionsDb.assignProviderSessionId('app-cleared', 'claude-after-clear');
+    assert.equal(sessionsDb.adoptProviderSessionTitle('app-cleared', 'claude-after-clear', 'The new topic'), true);
+    assert.equal(sessionsDb.getSessionById('app-cleared')?.custom_name, 'The new topic');
+  });
+});
+
+test('a placeholder name gives way to the provider title once, a chosen name never does', async () => {
+  await withIsolatedDatabase(() => {
+    // Named after the first words of the first message, as the sessions service does.
+    sessionsDb.createAppSession('app-placeholder', 'claude', '/workspace/demo-project', 'Look into the most', true);
+    sessionsDb.createAppSession('app-named', 'claude', '/workspace/demo-project', 'Release checklist');
+    sessionsDb.createAppSession('app-renamed', 'claude', '/workspace/demo-project', 'Can we make it', true);
+    sessionsDb.updateSessionCustomName('app-renamed', 'Billing page redesign');
+    for (const id of ['app-placeholder', 'app-named', 'app-renamed']) {
+      sessionsDb.assignProviderSessionId(id, `claude-${id}`);
+    }
+
+    assert.equal(sessionsDb.getSessionById('app-placeholder')?.name_is_provisional, 1);
+    assert.equal(sessionsDb.getSessionById('app-named')?.name_is_provisional, 0);
+    // A name somebody typed is final.
+    assert.equal(sessionsDb.getSessionById('app-renamed')?.name_is_provisional, 0);
+
+    assert.equal(sessionsDb.adoptProviderSessionTitle('app-placeholder', 'claude-app-placeholder', 'Triage open GitHub issues'), true);
+    assert.equal(sessionsDb.adoptProviderSessionTitle('app-named', 'claude-app-named', 'Some AI title'), false);
+    assert.equal(sessionsDb.adoptProviderSessionTitle('app-renamed', 'claude-app-renamed', 'Some AI title'), false);
+
+    assert.equal(sessionsDb.getSessionById('app-placeholder')?.custom_name, 'Triage open GitHub issues');
+    assert.equal(sessionsDb.getSessionById('app-named')?.custom_name, 'Release checklist');
+    assert.equal(sessionsDb.getSessionById('app-renamed')?.custom_name, 'Billing page redesign');
+
+    // Adopted once: a later title does not move the name again.
+    assert.equal(sessionsDb.adoptProviderSessionTitle('app-placeholder', 'claude-app-placeholder', 'A different title'), false);
+    assert.equal(sessionsDb.getSessionById('app-placeholder')?.custom_name, 'Triage open GitHub issues');
+  });
+});
+
+test('countAppStartedSessions counts conversations started here, not ones found on disk or never run', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createSession('found-on-disk', 'claude', '/workspace/demo-project', 'From the CLI');
+    sessionsDb.createAppSession('never-ran', 'claude', '/workspace/demo-project');
+    assert.equal(sessionsDb.countAppStartedSessions(), 0);
+
+    sessionsDb.createAppSession('app-session', 'claude', '/workspace/demo-project');
+    sessionsDb.assignProviderSessionId('app-session', 'provider-session');
+    assert.equal(sessionsDb.countAppStartedSessions(), 1);
+
+    // The stored time has no zone while `since` is ISO, so both must be read as UTC.
+    assert.equal(sessionsDb.countAppStartedSessions(new Date(Date.now() - 60_000).toISOString()), 1);
+    assert.equal(sessionsDb.countAppStartedSessions(new Date(Date.now() + 60_000).toISOString()), 0);
   });
 });

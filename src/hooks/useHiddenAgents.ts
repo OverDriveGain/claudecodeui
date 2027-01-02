@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 
-import { authenticatedFetch } from '../utils/api';
-import { agentDisplayKey } from '../utils/agentKey';
-import type { Project } from '../types/app';
+import { authenticatedFetch } from '@/shared/api';
+import { agentDisplayKey } from '@/utils/agentKey';
+import type { Project } from '@/shared/types';
 
 type HiddenAgentProject = Pick<Project, 'displayName' | 'remoteAccount'>;
 

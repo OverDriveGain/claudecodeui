@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FileText } from 'lucide-react';
 
-import { Button, Dialog, DialogContent, DialogTitle } from '../../../shared/view/ui';
-import { useWebSocket } from '../../../contexts/WebSocketContext';
-import { errorText } from '../../../utils/readError';
-import { cn } from '../../../lib/utils';
+import { Button, Dialog, DialogContent, DialogTitle } from '@/shared/ui';
+import { useWebSocket } from '@/shared/context/WebSocketContext';
+import { errorText } from '@/utils/readError';
+import { cn } from '@/shared/utils';
 import { flowsApi } from '../api';
 import {
   TONE_BORDER,

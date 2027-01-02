@@ -1,21 +1,51 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import readline from 'node:readline';
 
 import type { IProviderSessions } from '@/shared/interfaces.js';
-import type { AnyRecord, FetchHistoryOptions, FetchHistoryResult, NormalizedMessage } from '@/shared/types.js';
+import type {
+  AnyRecord,
+  CompactionInfo,
+  FetchHistoryOptions,
+  FetchHistoryResult,
+  NormalizedMessage,
+  SubagentActivity,
+  SubagentInfo,
+  SubagentTimelineSource,
+  TaskUsage,
+  WorkflowAgentActivity,
+  WorkflowAgentInfo,
+  WorkflowAgentProgress,
+  WorkflowInfo,
+} from '@/shared/types.js';
 import { parseFilesInputTag } from '@/shared/image-attachments.js';
-import { createNormalizedMessage, generateMessageId, readObjectRecord, sliceTailPage } from '@/shared/utils.js';
+import { omitEncodedData, prepareTranscriptMessages, truncateNestedOutput } from '@/shared/message-unification.js';
+import {
+  createNormalizedMessage,
+  generateMessageId,
+  isClaudeNonTurnMessageRow,
+  isPlaceholderProviderModel,
+  readNewlineDelimitedLines,
+  readObjectRecord,
+  sliceTailPage,
+  stripAnsiSequences,
+  truncateSubagentActivity,
+} from '@/shared/utils.js';
 import { sessionsDb } from '@/modules/database/index.js';
-import { ownerForPath, readFileAsUser, listDirNamesAsUser } from '@/services/user-fs.js';
+import { existsAsUser, ownerForPath, readFileAsUser } from '@/services/user-fs.js';
+import { getClaudeSDKSessionStartTime } from '@/modules/providers/list/claude/claude-runtime.provider.js';
+import { readClaudeTranscriptRows } from '@/modules/providers/list/claude/claude-transcript-rows.js';
+import {
+  getReportedClaudeContextWindow,
+  summarizeClaudeTokenUsage,
+} from '@/modules/providers/services/provider-token-usage.service.js';
 
 const PROVIDER = 'claude';
 
 /**
- * One-instance-per-host: transcripts of a mapped FOREIGN linux user live in
+ * MYMU one-instance-per-host: transcripts of a mapped FOREIGN linux user live in
  * that user's home. Returns the file's lines read AS that user, or null when
- * the path is service-user territory (callers keep their streaming reader).
+ * the path is service-user territory (callers keep their own reader).
  */
 async function jsonlLinesMaybeSudo(filePath: string): Promise<string[] | null> {
   const owner = ownerForPath(filePath);
@@ -24,56 +54,107 @@ async function jsonlLinesMaybeSudo(filePath: string): Promise<string[] | null> {
   return buf.toString('utf8').split('\n');
 }
 
-/** readdir that transparently escalates for mapped foreign users' directories. */
-async function readdirMaybeSudo(dir: string): Promise<string[]> {
-  const owner = ownerForPath(dir);
+/** MYMU: `fsp.access` that asks as the owner for a mapped foreign user's path. */
+async function pathExistsMaybeSudo(filePath: string): Promise<boolean> {
+  const owner = ownerForPath(filePath);
   if (owner) {
-    try { return await listDirNamesAsUser(owner, dir); } catch { return []; }
+    return existsAsUser(owner, filePath);
   }
-  try { return await fsp.readdir(dir); } catch { return []; }
+  try {
+    await fsp.access(filePath);
+    return true;
+  } catch {
+    return false;
+  }
 }
+
+/**
+ * MYMU: the rows of a session's transcript. A mapped foreign user's transcript
+ * cannot be opened by the service user, so it is read whole as its owner and
+ * narrowed to the rows of this session that are turns or links of the
+ * conversation; every other transcript goes through the retained reader.
+ */
+async function readTranscriptRowsMaybeSudo(jsonLPath: string, providerSessionId: string): Promise<AnyRecord[]> {
+  const sudoLines = await jsonlLinesMaybeSudo(jsonLPath);
+  if (!sudoLines) {
+    return readClaudeTranscriptRows(jsonLPath, providerSessionId);
+  }
+
+  const rows: AnyRecord[] = [];
+  for (const line of sudoLines) {
+    if (!line.trim()) {
+      continue;
+    }
+    try {
+      const row = JSON.parse(line) as AnyRecord;
+      if (row.sessionId === providerSessionId && !isClaudeNonTurnMessageRow(row)) {
+        rows.push(row);
+      }
+    } catch {
+      // Skip malformed JSONL lines that can happen during concurrent writes.
+    }
+  }
+  return rows;
+}
+
+/** Tokens the way the CLI writes them: 725k rather than 724,871. */
+const formatTokenCount = (tokens: number): string => {
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(1)}M`;
+  }
+  return tokens >= 1_000 ? `${Math.round(tokens / 1_000)}k` : `${tokens}`;
+};
+
+/** A duration the way the CLI writes one: `2m 22s`. */
+const formatDuration = (milliseconds: number): string => {
+  const seconds = Math.round(milliseconds / 1_000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+};
+
+/**
+ * Upper bound on how much of a subagent's timeline is sent to the client. A
+ * long-running agent can record hundreds of tool calls, and the transcript only
+ * ever shows them behind a collapsed header, so shipping the whole history on
+ * every load costs far more than it shows. The newest steps are the ones
+ * kept: a running agent's timeline is polled for what it is doing now, and
+ * the card says how many earlier ones were left out.
+ */
+const MAX_TRANSMITTED_SUBAGENT_ACTIVITIES = 200;
 
 type ClaudeToolResult = {
   content: unknown;
   isError: boolean;
-  subagentTools?: unknown;
+  subagent?: SubagentInfo;
+  workflow?: WorkflowInfo;
   toolUseResult?: unknown;
 };
 
-type ClaudeHistoryResult =
-  | AnyRecord[]
-  | {
-    messages?: AnyRecord[];
-    total?: number;
-    hasMore?: boolean;
-  };
+type ClaudeSubagentTranscript = {
+  activity: SubagentActivity[];
+  model?: string;
+  /** When the agent's first row was written: the moment it was spawned. */
+  startedAt?: string;
+  /** False when the file could not be read to its end: the steps are then only some of them. */
+  readToEnd: boolean;
+};
 
-type ClaudeHistoryMessagesResult =
-  | AnyRecord[]
-  | {
-    messages: AnyRecord[];
-    total: number;
-    hasMore: boolean;
-    offset?: number;
-    limit?: number | null;
-  };
-
-async function parseAgentTools(filePath: string): Promise<AnyRecord[]> {
-  const tools: AnyRecord[] = [];
+/**
+ * Flattens one subagent transcript into the shared activity timeline.
+ *
+ * Assistant prose and reasoning are kept alongside the tool calls so the
+ * transcript can replay what the agent actually did rather than listing tool
+ * names with no narrative.
+ */
+async function readClaudeSubagentTranscript(filePath: string): Promise<ClaudeSubagentTranscript> {
+  const activity: SubagentActivity[] = [];
+  const transcript: ClaudeSubagentTranscript = { activity, readToEnd: false };
+  const toolsById = new Map<string, SubagentActivity>();
 
   try {
-    // Foreign-owned transcript: whole-buffer read as the owner; otherwise stream.
+    // MYMU: a foreign-owned transcript is read whole as its owner; otherwise stream.
     const sudoLines = await jsonlLinesMaybeSudo(filePath);
-    let lineSource: Iterable<string> | AsyncIterable<string>;
-    if (sudoLines) {
-      lineSource = sudoLines;
-    } else {
-      const fileStream = fs.createReadStream(filePath);
-      lineSource = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity,
-      });
-    }
+    const lineSource: Iterable<string> | AsyncIterable<string> = sudoLines
+      ?? readNewlineDelimitedLines(fs.createReadStream(filePath));
 
     for await (const line of lineSource) {
       if (!line.trim()) {
@@ -82,16 +163,40 @@ async function parseAgentTools(filePath: string): Promise<AnyRecord[]> {
 
       try {
         const entry = JSON.parse(line) as AnyRecord;
+        if (isClaudeNonTurnMessageRow(entry)) {
+          continue;
+        }
+        const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : undefined;
+        if (timestamp && !transcript.startedAt) {
+          transcript.startedAt = timestamp;
+        }
 
         if (entry.message?.role === 'assistant' && Array.isArray(entry.message?.content)) {
+          if (typeof entry.message.model === 'string') {
+            transcript.model = entry.message.model;
+          }
+
           for (const part of entry.message.content as AnyRecord[]) {
             if (part.type === 'tool_use') {
-              tools.push({
-                toolId: part.id,
-                toolName: part.name,
+              const tool: SubagentActivity = {
+                kind: 'tool',
+                toolId: String(part.id ?? ''),
+                toolName: String(part.name ?? 'Tool'),
                 toolInput: part.input,
-                timestamp: entry.timestamp,
-              });
+                timestamp,
+              };
+              activity.push(tool);
+              if (tool.toolId) {
+                toolsById.set(tool.toolId, tool);
+              }
+              continue;
+            }
+            if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+              activity.push({ kind: 'text', content: part.text, timestamp });
+              continue;
+            }
+            if (part.type === 'thinking' && typeof part.thinking === 'string' && part.thinking.trim()) {
+              activity.push({ kind: 'thinking', content: part.thinking, timestamp });
             }
           }
         }
@@ -102,7 +207,7 @@ async function parseAgentTools(filePath: string): Promise<AnyRecord[]> {
               continue;
             }
 
-            const tool = tools.find((candidate) => candidate.toolId === part.tool_use_id);
+            const tool = toolsById.get(String(part.tool_use_id ?? ''));
             if (!tool) {
               continue;
             }
@@ -123,275 +228,779 @@ async function parseAgentTools(filePath: string): Promise<AnyRecord[]> {
         // Skip malformed lines that can happen during concurrent writes.
       }
     }
+    transcript.readToEnd = true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`Error parsing agent file ${filePath}:`, message);
   }
 
-  return tools;
+  return transcript;
 }
 
-/**
- * Reads the tail of a JSONL transcript without parsing the whole file.
- *
- * Walks the file backward in chunks, parsing lines newest-first, and stops once
- * it has collected at least `minEntries` rows belonging to `providerSessionId`
- * (the id the JSONL rows carry on disk, NOT the app session id) — or it
- * reaches the start of the file). This keeps "open a conversation" cheap even
- * for multi-megabyte transcripts — the full read only happens for an explicit
- * "Load all" request.
- *
- * Returns the matching entries in forward (oldest-first) order plus
- * `reachedStart`, which is true when the walk consumed byte 0 (so the tail is
- * actually the entire transcript and counts derived from it are exact).
- */
-async function readSessionTailEntries(
-  jsonLPath: string,
-  providerSessionId: string,
-  minEntries: number,
-): Promise<{ entries: AnyRecord[]; reachedStart: boolean }> {
-  // Foreign-owned transcript: no fd access as the service user — read the whole
-  // file as the owner and emulate the tail semantics on the buffer.
-  const sudoLines = await jsonlLinesMaybeSudo(jsonLPath);
-  if (sudoLines) {
-    const all: AnyRecord[] = [];
-    for (const line of sudoLines) {
-      if (!line.trim()) continue;
-      try {
-        const entry = JSON.parse(line) as AnyRecord;
-        if (entry.sessionId === providerSessionId) all.push(entry);
-      } catch { /* skip malformed */ }
-    }
-    const tail = all.slice(-minEntries);
-    return { entries: tail, reachedStart: tail.length === all.length };
-  }
-  const CHUNK = 256 * 1024;
-  const handle = await fsp.open(jsonLPath, 'r');
+type ClaudeSubagentMeta = {
+  agentType?: string;
+  description?: string;
+};
+
+/** Reads the sidecar `.meta.json` Claude writes next to a subagent transcript. */
+async function readClaudeSubagentMeta(metaPath: string): Promise<ClaudeSubagentMeta> {
   try {
-    const { size } = await handle.stat();
-    let pos = size;
-    // Head-less fragment of the earliest line in the previously-read (later)
-    // chunk; it is the continuation of a line that spans the chunk boundary.
-    let carry = '';
-    const collected: AnyRecord[] = [];
-    let reachedStart = false;
-
-    while (pos > 0 && collected.length < minEntries) {
-      const readStart = Math.max(0, pos - CHUNK);
-      const length = pos - readStart;
-      const buffer = Buffer.alloc(length);
-      await handle.read(buffer, 0, length, readStart);
-      pos = readStart;
-
-      const text = buffer.toString('utf8') + carry;
-      const lines = text.split('\n');
-      if (readStart === 0) {
-        reachedStart = true;
-        carry = '';
-      } else {
-        // The first line is still missing its head (lives in an earlier chunk).
-        carry = lines.shift() ?? '';
-      }
-
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i];
-        if (!line.trim()) {
-          continue;
-        }
-        try {
-          const entry = JSON.parse(line) as AnyRecord;
-          if (entry.sessionId === providerSessionId) {
-            collected.push(entry);
-          }
-        } catch {
-          // Skip malformed JSONL lines that can happen during concurrent writes.
-        }
-      }
-    }
-
-    if (pos === 0) {
-      reachedStart = true;
-    }
-
-    collected.reverse();
-    return { entries: collected, reachedStart };
-  } finally {
-    await handle.close();
+    const owner = ownerForPath(metaPath); // MYMU: a mapped foreign user's file is read as its owner
+    const metaText = owner
+      ? (await readFileAsUser(owner, metaPath)).toString('utf8')
+      : await fsp.readFile(metaPath, 'utf8');
+    const parsed = JSON.parse(metaText) as AnyRecord;
+    return {
+      agentType: typeof parsed.agentType === 'string' ? parsed.agentType : undefined,
+      description: typeof parsed.description === 'string' ? parsed.description : undefined,
+    };
+  } catch {
+    return {};
   }
 }
 
 /**
- * Attaches `subagentTools` to messages whose tool results reference a subagent
- * transcript, then returns them sorted oldest-first. Shared by the full-read and
- * tail-read paths so both surface identical subagent data.
+ * Resolves where a subagent's transcript lives.
+ *
+ * Current Claude versions write it to
+ * `<projectDir>/<providerSessionId>/subagents/agent-<agentId>.jsonl`; older
+ * ones dropped it next to the parent transcript. Both are checked, newest
+ * layout first, because a project directory usually holds sessions from
+ * several CLI versions.
  */
-async function enrichWithSubagentTools(
-  messages: AnyRecord[],
-  projectDir: string,
-  agentFiles: string[],
-): Promise<AnyRecord[]> {
-  const agentToolsCache = new Map<string, AnyRecord[]>();
-  const agentIds = new Set<string>();
-  for (const message of messages) {
-    const agentId = message.toolUseResult?.agentId;
-    if (agentId) {
-      agentIds.add(String(agentId));
+async function findClaudeSubagentTranscript(
+  projectDirectory: string,
+  providerSessionId: string,
+  agentId: string,
+): Promise<{ transcriptPath: string; metaPath: string } | null> {
+  const candidates = [
+    path.join(projectDirectory, providerSessionId, 'subagents', `agent-${agentId}.jsonl`),
+    path.join(projectDirectory, `agent-${agentId}.jsonl`),
+  ];
+
+  for (const transcriptPath of candidates) {
+    // Not there: try the next layout.
+    if (await pathExistsMaybeSudo(transcriptPath)) {
+      return { transcriptPath, metaPath: transcriptPath.replace(/\.jsonl$/, '.meta.json') };
     }
   }
 
-  for (const agentId of agentIds) {
-    const agentFileName = `agent-${agentId}.jsonl`;
-    if (!agentFiles.includes(agentFileName)) {
+  return null;
+}
+
+/** What a subagent's transcript adds to the card of the call that spawned it. */
+type ClaudeSubagentTimeline = {
+  /** The newest steps, each cut down to what its preview shows. */
+  activity: SubagentActivity[];
+  /** How many steps the agent recorded, including those not in `activity`. */
+  activityCount: number;
+  model?: string;
+};
+
+/**
+ * How many agents' timelines are kept. A timeline is at most
+ * `MAX_TRANSMITTED_SUBAGENT_ACTIVITIES` previews, a hundred kilobytes for a
+ * typical agent, while the transcript it is read from runs to tens of
+ * megabytes.
+ */
+const MAX_KEPT_SUBAGENT_TIMELINES = 128;
+
+const keptSubagentTimelines = new Map<string, {
+  mtimeMs: number;
+  size: number;
+  timeline: ClaudeSubagentTimeline;
+}>();
+const subagentTimelineReads = new Map<string, Promise<ClaudeSubagentTimeline>>();
+
+/**
+ * Reads one subagent transcript down to the timeline its card shows.
+ *
+ * The same few cards are asked for again on every refresh of a page, and a
+ * finished agent's transcript never changes, so a timeline is kept for as
+ * long as its file has the size and modification time it was read at. One
+ * that is still running is read again when it has moved on.
+ */
+async function readClaudeSubagentTimeline(transcriptPath: string): Promise<ClaudeSubagentTimeline> {
+  const stat = await fsp.stat(transcriptPath).catch(() => null);
+  const kept = keptSubagentTimelines.get(transcriptPath);
+  if (stat && kept && kept.mtimeMs === stat.mtimeMs && kept.size === stat.size) {
+    // Last in the map is the most recently used.
+    keptSubagentTimelines.delete(transcriptPath);
+    keptSubagentTimelines.set(transcriptPath, kept);
+    return kept.timeline;
+  }
+
+  // Requests that ask for the same agent at once share one read of its file.
+  let read = subagentTimelineReads.get(transcriptPath);
+  if (!read) {
+    read = readClaudeSubagentTranscript(transcriptPath)
+      .then((transcript) => {
+        const timeline: ClaudeSubagentTimeline = {
+          activity: transcript.activity
+            .slice(-MAX_TRANSMITTED_SUBAGENT_ACTIVITIES)
+            .map(truncateSubagentActivity),
+          activityCount: transcript.activity.length,
+          model: transcript.model,
+        };
+
+        // A read that failed part-way gives the steps it got to, or none.
+        // Kept, they would be shown for as long as the file stays as it is,
+        // which for a finished agent is for good.
+        if (stat && transcript.readToEnd) {
+          // Under the size and time from before the read: steps written while
+          // it ran change them, and the next request reads the file again.
+          keptSubagentTimelines.delete(transcriptPath);
+          keptSubagentTimelines.set(transcriptPath, { mtimeMs: stat.mtimeMs, size: stat.size, timeline });
+          for (const oldestPath of keptSubagentTimelines.keys()) {
+            if (keptSubagentTimelines.size <= MAX_KEPT_SUBAGENT_TIMELINES) {
+              break;
+            }
+            keptSubagentTimelines.delete(oldestPath);
+          }
+        }
+        return timeline;
+      })
+      .finally(() => {
+        subagentTimelineReads.delete(transcriptPath);
+      });
+    subagentTimelineReads.set(transcriptPath, read);
+  }
+
+  return read;
+}
+
+/**
+ * Reads which agents a workflow run spawned and how far each got.
+ *
+ * The run appends one record per event to `<transcriptDir>/journal.jsonl`:
+ * `started` names the agent (and the label and phase the script gave it, when
+ * it gave any), `result` and `failed` settle it. The journal is what the
+ * workflow itself resumes from, so it is the only record of an agent that is
+ * still running — its transcript file is written, but nothing in it says the
+ * agent is not done. A missing directory or journal means the run left no
+ * record here (a fork copies only the parent's transcript), which reads as no
+ * agents rather than an error.
+ */
+async function readWorkflowJournal(transcriptDir: string): Promise<WorkflowAgentInfo[]> {
+  const agentsById = new Map<string, WorkflowAgentInfo>();
+
+  let journal: string;
+  try {
+    journal = await fsp.readFile(path.join(transcriptDir, 'journal.jsonl'), 'utf8');
+  } catch {
+    return [];
+  }
+
+  for (const line of journal.split('\n')) {
+    if (!line.trim()) {
       continue;
     }
-    const tools = await parseAgentTools(path.join(projectDir, agentFileName));
-    agentToolsCache.set(agentId, tools);
-  }
 
-  for (const message of messages) {
-    const agentId = message.toolUseResult?.agentId;
+    let entry: AnyRecord;
+    try {
+      entry = JSON.parse(line) as AnyRecord;
+    } catch {
+      // The workflow appends while this reads, so the last line can be partial.
+      continue;
+    }
+
+    const agentId = typeof entry.agentId === 'string' ? entry.agentId : '';
     if (!agentId) {
       continue;
     }
-    const agentTools = agentToolsCache.get(String(agentId));
-    if (agentTools && agentTools.length > 0) {
-      message.subagentTools = agentTools;
+
+    if (entry.type === 'started') {
+      agentsById.set(agentId, {
+        id: agentId,
+        label: typeof entry.label === 'string' ? entry.label : undefined,
+        phase: typeof entry.phase === 'string' ? entry.phase : undefined,
+        status: 'running',
+      });
+      continue;
+    }
+
+    const agent = agentsById.get(agentId);
+    if (!agent) {
+      continue;
+    }
+    if (entry.type === 'result') {
+      agent.status = 'completed';
+    } else if (entry.type === 'failed') {
+      agent.status = 'failed';
     }
   }
 
-  return messages.sort(
-    (a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime(),
-  );
+  return [...agentsById.values()];
 }
 
 /**
- * Reads only the tail of a session transcript (last `minEntries` rows or the
- * whole file, whichever is smaller) and enriches it with subagent tools.
- * `reachedStart` is true when the tail spans the entire transcript.
+ * Which kind of background work a tool-result row launched, read off the
+ * structured `toolUseResult` the CLI stores beside it.
+ *
+ * All three answer the same way — a launch acknowledgement now, a
+ * `<task-notification>` later — but each is recognised by its own key: an
+ * `Agent` by the `agentId` of the transcript it writes, a `Workflow` by the
+ * `async_launched` status it shares with an agent launch (it has no agent of
+ * its own), and a backgrounded `Bash` by the `backgroundTaskId` the shell
+ * reports. A synchronous `Agent` also carries `agentId` and is included here
+ * because its card is built the same way; only `isAsync` says it launched.
  */
-async function getSessionTail(
-  sessionId: string,
-  minEntries: number,
-  providerSessionId: string = sessionId,
-): Promise<{ messages: AnyRecord[]; reachedStart: boolean }> {
-  const jsonLPath = sessionsDb.getSessionById(sessionId)?.jsonl_path;
-  if (!jsonLPath) {
-    return { messages: [], reachedStart: true };
-  }
+type ClaudeBackgroundLaunch = 'agent' | 'workflow' | 'bash';
 
-  const projectDir = path.dirname(jsonLPath);
-  const files = await readdirMaybeSudo(projectDir);
-  const agentFiles = files.filter((file) => file.endsWith('.jsonl') && file.startsWith('agent-'));
-
-  const { entries, reachedStart } = await readSessionTailEntries(jsonLPath, providerSessionId, minEntries);
-  const messages = await enrichWithSubagentTools(entries, projectDir, agentFiles);
-  return { messages, reachedStart };
+/**
+ * A tool result's content as the text the transcript shows.
+ *
+ * A screenshot comes back as an `image` part holding base64, or as a `data:`
+ * URL in a plain string. Either is replaced by a note of its size first, so
+ * the image data never becomes text. Parts are kept as JSON, as before.
+ */
+function readToolResultText(content: unknown): string {
+  const cleaned = omitEncodedData(content);
+  return typeof cleaned === 'string' ? cleaned : JSON.stringify(cleaned);
 }
 
-async function getSessionMessages(
-  sessionId: string,
-  providerSessionId: string,
-  limit: number | null,
-  offset: number,
-): Promise<ClaudeHistoryMessagesResult> {
-  try {
-    // The DB row is keyed by the app-facing session id, while the JSONL rows
-    // on disk carry the provider-native id — both ids are needed here.
-    const jsonLPath = sessionsDb.getSessionById(sessionId)?.jsonl_path;
+function readBackgroundLaunch(toolUseResult: unknown): ClaudeBackgroundLaunch | null {
+  const result = readObjectRecord(toolUseResult);
+  if (!result) {
+    return null;
+  }
+  if (result.agentId) {
+    return 'agent';
+  }
+  if (result.status === 'async_launched') {
+    return 'workflow';
+  }
+  if (typeof result.backgroundTaskId === 'string' && result.backgroundTaskId) {
+    return 'bash';
+  }
+  return null;
+}
 
-    if (!jsonLPath) {
-      return { messages: [], total: 0, hasMore: false };
-    }
+type ClaudeTaskNotification = {
+  /**
+   * `uuid`s of every transcript row that notified for this call, so all of
+   * them can be dropped once the latest one is folded. A task that resumes or
+   * is first reported as stopped and later as completed notifies more than
+   * once, and every earlier row is superseded bookkeeping. Queue-operation
+   * records carry no `uuid` and never render on their own, so they add
+   * nothing here.
+   */
+  sourceUuids: string[];
+  toolUseId: string;
+  status: string;
+  summary: string;
+  result: string;
+};
 
-    const projectDir = path.dirname(jsonLPath);
-    const files = await readdirMaybeSudo(projectDir);
-    const agentFiles = files.filter((file) => file.endsWith('.jsonl') && file.startsWith('agent-'));
+function readTaggedValue(content: string, tagName: string): string {
+  const match = new RegExp(`<${tagName}>([\\s\\S]*?)<\\/${tagName}>`).exec(content);
+  return match ? match[1].trim() : '';
+}
 
-    const messages: AnyRecord[] = [];
-    const agentToolsCache = new Map<string, AnyRecord[]>();
+/**
+ * Reads every `<task-notification>` payload one transcript row carries.
+ *
+ * Claude writes the same completion report in two shapes, and which one you get
+ * depends only on when the agent happened to finish:
+ *
+ * - as an ordinary user-role turn, when the queued notification is delivered
+ *   between turns (the harness also logs a contentless `dequeue` for it);
+ * - as a top-level `queue-operation` record whose `content` holds the payload,
+ *   when the harness consumes it inline while the parent turn is still running
+ *   (`remove`), or when the session ends before it is ever delivered
+ *   (`enqueue`).
+ *
+ * The operation names the queue's bookkeeping, not whether the agent finished,
+ * so every queue-operation payload counts. Reading only the user-role shape
+ * loses the majority of them: across the 919 transcripts this was measured on,
+ * 31 of 56 background agent launches report *only* through a queue-operation
+ * record, and their result and status were invisible to every consumer.
+ */
+function readTaskNotificationTexts(message: AnyRecord): string[] {
+  if (message.type === 'queue-operation') {
+    return typeof message.content === 'string' ? [message.content] : [];
+  }
 
-    const sudoLines = await jsonlLinesMaybeSudo(jsonLPath);
-    let lineSource: Iterable<string> | AsyncIterable<string>;
-    if (sudoLines) {
-      lineSource = sudoLines;
-    } else {
-      const fileStream = fs.createReadStream(jsonLPath);
-      lineSource = readline.createInterface({
-        input: fileStream,
-        crlfDelay: Infinity,
+  if (message.message?.role !== 'user') {
+    return [];
+  }
+
+  const content = message.message.content;
+  if (typeof content === 'string') {
+    return [content];
+  }
+
+  return Array.isArray(content)
+    ? content.filter((part: AnyRecord) => part?.type === 'text').map((part: AnyRecord) => String(part.text ?? ''))
+    : [];
+}
+
+/**
+ * Collects every `<task-notification>` keyed by the tool call that spawned the
+ * agent it reports on.
+ *
+ * Only notifications that name a tool-use id are collected: without one there
+ * is no card to fold them into, and they must keep rendering on their own.
+ */
+function collectTaskNotifications(messages: AnyRecord[]): Map<string, ClaudeTaskNotification> {
+  const notifications = new Map<string, ClaudeTaskNotification>();
+
+  for (const message of messages) {
+    for (const text of readTaskNotificationTexts(message)) {
+      if (!text.trimStart().startsWith('<task-notification>')) {
+        continue;
+      }
+
+      const toolUseId = readTaggedValue(text, 'tool-use-id');
+      if (!toolUseId) {
+        continue;
+      }
+
+      // A resumed agent notifies more than once; the last word wins, and the
+      // rows that carried the earlier words go with it.
+      const sourceUuids = notifications.get(toolUseId)?.sourceUuids ?? [];
+      if (typeof message.uuid === 'string' && message.uuid) {
+        sourceUuids.push(message.uuid);
+      }
+      notifications.set(toolUseId, {
+        sourceUuids,
+        toolUseId,
+        status: readTaggedValue(text, 'status') || 'completed',
+        summary: readTaggedValue(text, 'summary'),
+        result: readTaggedValue(text, 'result'),
       });
     }
+  }
 
-    for await (const line of lineSource) {
-      if (!line.trim()) {
-        continue;
+  return notifications;
+}
+
+/** Reads the `tool_use_id` off the tool-result row that launched background work. */
+function readLaunchToolUseId(message: AnyRecord): string | null {
+  const content = message.message?.content;
+  if (!Array.isArray(content)) {
+    return null;
+  }
+
+  for (const part of content) {
+    if (part?.type === 'tool_result' && typeof part.tool_use_id === 'string') {
+      return part.tool_use_id;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Returns a launch row with its acknowledgement swapped for the work's actual
+ * answer. The row it is given is left as it was read: transcript rows are
+ * kept between reads, and the answer is not known until a later one.
+ */
+function withLaunchToolResultContent(row: AnyRecord, replacement: string): AnyRecord {
+  const content = row.message?.content;
+  if (!Array.isArray(content)) {
+    return row;
+  }
+
+  return {
+    ...row,
+    message: {
+      ...row.message,
+      content: content.map((part: AnyRecord) => (
+        part?.type === 'tool_result' ? { ...part, content: replacement } : part
+      )),
+    },
+  };
+}
+
+/** True for a row the user typed, as opposed to a tool result or an injected note. */
+function isUserPromptRow(row: AnyRecord): boolean {
+  if (row.type !== 'user' || row.isMeta === true || row.isCompactSummary === true) {
+    return false;
+  }
+
+  const content = row.message?.content;
+  if (Array.isArray(content)) {
+    return content.some((part: AnyRecord) => part?.type === 'text' || part?.type === 'image');
+  }
+
+  return typeof content === 'string' && content.length > 0;
+}
+
+/**
+ * Returns the uuids on the chain the next `claude --resume` replays, from the
+ * leaf it continues from back to the root.
+ *
+ * Mirrors the transcript loader of the Claude CLI, which the Agent SDK's
+ * `resume` spawns as well. Every CLI process stamps a `last-prompt` row naming
+ * the leaf it was on when it exits, so with two writers on one session it is
+ * that stamp — not the newest row — that decides which branch is replayed. The
+ * newest conversation row only takes over when it descends from the stamped
+ * leaf (the stamping process kept going), or when the file carries no stamp.
+ * A compact boundary clears the stamp, and `progress` rows are skipped over
+ * when linking a row to its parent, as the CLI does.
+ */
+function resolveResumePath(rows: AnyRecord[]): Set<string> {
+  const conversation = new Map<string, AnyRecord>();
+  const progressParents = new Map<string, string | null>();
+  const parentOf = (row: AnyRecord): string | undefined => {
+    const parentUuid = typeof row.parentUuid === 'string' ? row.parentUuid : undefined;
+    if (parentUuid && progressParents.has(parentUuid)) {
+      return progressParents.get(parentUuid) ?? undefined;
+    }
+    return parentUuid;
+  };
+
+  let newestRow: string | undefined;
+  let stampedLeaf: string | undefined;
+  let stampIsExplicit = false;
+
+  for (const row of rows) {
+    if (row.type === 'progress' && typeof row.uuid === 'string') {
+      progressParents.set(row.uuid, parentOf(row) ?? null);
+      continue;
+    }
+    if (typeof row.uuid === 'string'
+      && (row.type === 'user' || row.type === 'assistant' || row.type === 'attachment' || row.type === 'system')) {
+      conversation.set(row.uuid, row);
+      if (row.isSidechain !== true) {
+        newestRow = row.uuid;
+        stampIsExplicit = false;
       }
+      if (row.type === 'system' && row.subtype === 'compact_boundary') {
+        stampedLeaf = undefined;
+        stampIsExplicit = false;
+      }
+    } else if (row.type === 'last-prompt' && typeof row.leafUuid === 'string' && row.leafUuid) {
+      stampIsExplicit = row.explicit === true || (stampIsExplicit && row.leafUuid === stampedLeaf);
+      stampedLeaf = row.leafUuid;
+    }
+  }
 
-      try {
-        const entry = JSON.parse(line) as AnyRecord;
-        if (entry.sessionId === providerSessionId) {
-          messages.push(entry);
+  const chainFrom = (leaf: string | undefined): string[] => {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let cursor = leaf;
+    while (cursor && conversation.has(cursor) && !seen.has(cursor)) {
+      seen.add(cursor);
+      chain.push(cursor);
+      cursor = parentOf(conversation.get(cursor) as AnyRecord);
+    }
+    return chain;
+  };
+
+  let leaf = stampedLeaf && conversation.has(stampedLeaf) ? stampedLeaf : undefined;
+  if (leaf && !stampIsExplicit && newestRow && newestRow !== leaf && chainFrom(newestRow).includes(leaf)) {
+    leaf = newestRow;
+  }
+
+  return new Set(chainFrom(leaf ?? newestRow));
+}
+
+/**
+ * Maps each row's uuid to the file position of the newest row in its subtree.
+ *
+ * The transcript is append-only and a child is always written after its
+ * parent, so one backward pass hands every row's position to its parent and
+ * each uuid ends up holding the position of the last line its branch grew.
+ * Rows after a compact boundary do not link back across it, so this only
+ * orders branches within one compaction segment.
+ */
+function indexNewestRowPerBranch(rows: AnyRecord[]): Map<string, number> {
+  const newestByUuid = new Map<string, number>();
+
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (typeof row.uuid !== 'string') {
+      continue;
+    }
+    const newest = newestByUuid.get(row.uuid) ?? index;
+    newestByUuid.set(row.uuid, newest);
+    if (typeof row.parentUuid === 'string' && (newestByUuid.get(row.parentUuid) ?? -1) < newest) {
+      newestByUuid.set(row.parentUuid, newest);
+    }
+  }
+
+  return newestByUuid;
+}
+
+/**
+ * Drops the rows belonging to prompts the next resume will not replay.
+ *
+ * When a message is edited, Claude resumes the conversation partway and appends
+ * the replacement, so two prompts end up sharing one parent and the file holds
+ * both the abandoned attempt and the live one. A flat read would show them
+ * stacked, which reads as the app having sent the message twice. The same shape
+ * appears without an edit when a session is driven from Chat and from the
+ * native `claude` CLI at once: both writers branch off the row each of them saw
+ * last.
+ *
+ * Which sibling survives is decided by the branch the runtime will actually
+ * resume: the sibling on the chain `resolveResumePath` returns. Going by the
+ * newest prompt, or by the newest row, would show a branch the model was never
+ * sent whenever the two writers exit in a different order than they wrote. A
+ * fork that is not on that chain at all (one made before a compaction) keeps
+ * the branch that was appended to last.
+ *
+ * Only sibling *prompts* are treated as a fork. Branch points made by parallel
+ * tool calls are extremely common — one assistant turn writes several chained
+ * rows and each tool result parents onto its own — and pruning those would
+ * delete tool output from every transcript in the app.
+ */
+function dropSupersededPromptBranches(rows: AnyRecord[]): AnyRecord[] {
+  const promptSiblings = new Map<string, AnyRecord[]>();
+  for (const row of rows) {
+    if (typeof row.parentUuid !== 'string' || !isUserPromptRow(row)) {
+      continue;
+    }
+    const siblings = promptSiblings.get(row.parentUuid);
+    if (siblings) {
+      siblings.push(row);
+    } else {
+      promptSiblings.set(row.parentUuid, [row]);
+    }
+  }
+
+  const forks = [...promptSiblings.values()].filter((siblings) => siblings.length > 1);
+  if (forks.length === 0) {
+    return rows;
+  }
+
+  const resumePath = resolveResumePath(rows);
+  let newestByUuid: Map<string, number> | undefined;
+  const newestRowOf = (row: AnyRecord): number => {
+    newestByUuid ??= indexNewestRowPerBranch(rows);
+    return typeof row.uuid === 'string' ? newestByUuid.get(row.uuid) ?? -1 : -1;
+  };
+
+  const supersededRoots = new Set<string>();
+  for (const siblings of forks) {
+    let live = siblings.find((row) => typeof row.uuid === 'string' && resumePath.has(row.uuid));
+    if (!live) {
+      live = siblings[0];
+      for (const row of siblings) {
+        if (newestRowOf(row) > newestRowOf(live)) {
+          live = row;
         }
-      } catch {
-        // Skip malformed JSONL lines that can happen during concurrent writes.
       }
     }
+    for (const row of siblings) {
+      if (row !== live && typeof row.uuid === 'string') {
+        supersededRoots.add(row.uuid);
+      }
+    }
+  }
 
-    const agentIds = new Set<string>();
+  if (supersededRoots.size === 0) {
+    return rows;
+  }
+
+  const abandoned = new Set(supersededRoots);
+  // Rows are appended in order, so one forward pass propagates each superseded
+  // root to its whole subtree.
+  for (const row of rows) {
+    if (typeof row.parentUuid === 'string' && abandoned.has(row.parentUuid) && typeof row.uuid === 'string') {
+      abandoned.add(row.uuid);
+    }
+  }
+
+  return rows.filter((row) => typeof row.uuid !== 'string' || !abandoned.has(row.uuid));
+}
+
+/** When the CLI run behind a session started (epoch ms), or null when none is up. */
+type LiveRunStartTimeProbe = (sessionId: string) => number | null;
+
+/**
+ * Reads the rows of a session's transcript as the history shows them: the
+ * branch the conversation is on, in time order, with each launch of background
+ * work carrying its outcome.
+ *
+ * A spawned agent's own transcript is not read here. A long session spawns
+ * hundreds of agents, whose transcripts together are several times the size
+ * of the session's own, and a page of history shows a handful of them. The
+ * launch row says which agent it is and whether it finished;
+ * `attachSubagentTimelines` reads the rest for the rows that are sent.
+ *
+ * The rows read from the transcript are kept between reads and never changed
+ * here: a row that gains something is replaced by a copy.
+ */
+async function readHistoryRows(
+  sessionId: string,
+  providerSessionId: string,
+  getLiveRunStartTime: LiveRunStartTimeProbe,
+  transcriptPath?: string,
+): Promise<AnyRecord[]> {
+  try {
+    // The DB row is keyed by the app-facing session id, while the JSONL rows
+    // on disk carry the provider-native id — both ids are needed here. An
+    // explicit path is an earlier part of the conversation (its context was
+    // cleared since), which the row no longer points at.
+    const jsonLPath = transcriptPath ?? sessionsDb.getSessionById(sessionId)?.jsonl_path;
+
+    if (!jsonLPath) {
+      return [];
+    }
+
+    const messages = dropSupersededPromptBranches(
+      await readTranscriptRowsMaybeSudo(jsonLPath, providerSessionId),
+    );
+
+    // Read each workflow run's journal once, keyed by the directory the launch
+    // row names. The journal is the only thing that says which of a run's
+    // agents are still going — see `readWorkflowJournal`.
+    const workflowAgentsByDir = new Map<string, WorkflowAgentInfo[]>();
     for (const message of messages) {
-      const agentId = message.toolUseResult?.agentId;
-      if (agentId) {
-        agentIds.add(String(agentId));
+      const transcriptDir = message.toolUseResult?.transcriptDir;
+      if (
+        readBackgroundLaunch(message.toolUseResult) === 'workflow'
+        && typeof transcriptDir === 'string'
+        && transcriptDir
+        && !workflowAgentsByDir.has(transcriptDir)
+      ) {
+        workflowAgentsByDir.set(transcriptDir, await readWorkflowJournal(transcriptDir));
       }
     }
 
-    for (const agentId of agentIds) {
-      const agentFileName = `agent-${agentId}.jsonl`;
-      if (!agentFiles.includes(agentFileName)) {
+    // A background launch's tool result is internal bookkeeping ("Async agent
+    // launched successfully…", "Workflow launched in background. Task ID: …",
+    // "Command running in background with ID: …"); its real answer arrives
+    // later as a separate `<task-notification>` turn. Folding the notification
+    // back onto the tool call that started the work keeps one card per launch
+    // instead of a card, an unrelated status line, and a stray markdown reply.
+    // Reading only rows with an `agentId` left a workflow's card on its launch
+    // acknowledgement forever, with its report rendering as a raw user bubble
+    // further down or, for a queue-operation record, nowhere at all.
+    const notificationsByToolUseId = collectTaskNotifications(messages);
+    const foldedNotificationUuids = new Set<string>();
+
+    // A background agent runs inside the CLI process that launched it, so once
+    // that process is gone an agent that has not reported back never will. A
+    // later run of the same session is a new process, so a launch row older
+    // than the live run belongs to a process that has already exited. The
+    // runtime keys its process map by the app session id when the chat gateway
+    // starts a run and by the provider-native id when the agent API does, so
+    // both are asked.
+    const liveRunStartedAt = getLiveRunStartTime(sessionId) ?? getLiveRunStartTime(providerSessionId);
+    const launchedByLiveRun = (message: AnyRecord): boolean =>
+      liveRunStartedAt !== null && Date.parse(String(message.timestamp ?? '')) >= liveRunStartedAt;
+
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
+      const launch = readBackgroundLaunch(message.toolUseResult);
+      if (!launch) {
         continue;
       }
 
-      const agentFilePath = path.join(projectDir, agentFileName);
-      const tools = await parseAgentTools(agentFilePath);
-      agentToolsCache.set(agentId, tools);
-    }
+      // What the launch row is shown as. The row itself stays as it was read.
+      let shown: AnyRecord = { ...message };
+      const toolUseId = readLaunchToolUseId(message);
+      const notification = toolUseId ? notificationsByToolUseId.get(toolUseId) : undefined;
+      // A workflow and a backgrounded shell command have no foreground form;
+      // only an agent can hand its answer back inline.
+      const isAsyncLaunch = launch !== 'agent' || message.toolUseResult?.isAsync === true;
 
-    for (const message of messages) {
-      const agentId = message.toolUseResult?.agentId;
-      if (!agentId) {
-        continue;
+      // An async launch row never tells you it finished — only the later
+      // notification does, so a missing notification means the outcome is
+      // still unknown.
+      //
+      // The agent's own transcript cannot stand in for that. A background agent
+      // routinely ends its turn cleanly while its work is still outstanding: it
+      // replies "I've started that, waiting for it to finish" and stops, or it
+      // has live background children of its own, which is precisely when the
+      // harness holds the notification back. Treating a cleanly-ended timeline
+      // as proof of completion therefore marked every background agent
+      // `completed` the moment it launched, collapsing its card and dropping
+      // its spinner while it was still working.
+      //
+      // "Unknown" only means "still outstanding" while the process the agent
+      // runs in is alive. Once it is gone — the run was stopped or crashed, or
+      // this transcript is a fork, which copies the parent's conversation rows
+      // but not its agent files or queue-operation records — nothing can still
+      // report, and reading that as `running` pinned a spinner on the card
+      // forever.
+      //
+      // A synchronous agent hands its answer back inline on its own tool
+      // result, so its status never depends on a notification or the process.
+      const unreportedStatus = isAsyncLaunch
+        ? launchedByLiveRun(message) ? 'running' : 'stopped'
+        : 'completed';
+
+      if (launch === 'agent') {
+        const status: SubagentInfo['status'] = notification
+          ? notification.status === 'completed' ? 'completed' : 'failed'
+          : unreportedStatus;
+
+        // The agent's own transcript names its type, model and timeline, but
+        // it is not what says whether the agent finished, and it can be
+        // missing — a fork copies only the parent's `.jsonl`. The card reads
+        // its status off `subagent`, so the launch row publishes one with or
+        // without it; otherwise a notification saying "completed" left the
+        // card `running`. What the transcript adds is read for the rows that
+        // are sent, by `attachSubagentTimelines`.
+        shown.subagent = {
+          id: String(message.toolUseResult.agentId),
+          description: typeof message.toolUseResult?.description === 'string' ? message.toolUseResult.description : undefined,
+          model: typeof message.toolUseResult?.resolvedModel === 'string' ? message.toolUseResult.resolvedModel : undefined,
+          status,
+        };
+      } else if (launch === 'workflow') {
+        // The notification's own word is kept here, `stopped` included: a
+        // workflow the user stopped is not one that failed.
+        const status: WorkflowInfo['status'] = notification
+          ? notification.status === 'completed' || notification.status === 'stopped' ? notification.status : 'failed'
+          : unreportedStatus;
+        // The journal marks an agent `started` and later `result`/`failed`.
+        // Once the run itself has settled, a `started` with no second record
+        // is not still going: the run was stopped under it, or a resume re-ran
+        // the step under a new id. Drawing those as running put a pulsing dot
+        // on a finished card.
+        const agents = (workflowAgentsByDir.get(String(message.toolUseResult.transcriptDir ?? '')) ?? [])
+          .map((agent) => (status !== 'running' && agent.status === 'running' ? { ...agent, status: 'stopped' as const } : agent));
+        const countWith = (agentStatus: WorkflowAgentInfo['status']) =>
+          agents.filter((agent) => agent.status === agentStatus).length;
+
+        shown.workflow = {
+          runId: String(message.toolUseResult.runId ?? ''),
+          name: String(message.toolUseResult.workflowName ?? ''),
+          description: typeof message.toolUseResult.summary === 'string' ? message.toolUseResult.summary : undefined,
+          status,
+          agents,
+          agentCounts: {
+            total: agents.length,
+            completed: countWith('completed'),
+            failed: countWith('failed'),
+            running: countWith('running'),
+            stopped: countWith('stopped'),
+          },
+          scriptPath: typeof message.toolUseResult.scriptPath === 'string' ? message.toolUseResult.scriptPath : undefined,
+        };
       }
 
-      const agentTools = agentToolsCache.get(String(agentId));
-      if (agentTools && agentTools.length > 0) {
-        message.subagentTools = agentTools;
+      if (notification) {
+        shown = withLaunchToolResultContent(shown, notification.result || notification.summary);
+        for (const sourceUuid of notification.sourceUuids) {
+          foldedNotificationUuids.add(sourceUuid);
+        }
+      } else if (isAsyncLaunch && launch !== 'bash') {
+        // Without a notification there is no answer to show, and an agent's
+        // or workflow's launch acknowledgement is internal bookkeeping the
+        // user must never read. A backgrounded command's acknowledgement is
+        // different: it names the output file, which is the only handle on
+        // the command's output until it reports, so it stays.
+        shown = withLaunchToolResultContent(shown, '');
       }
+
+      messages[index] = shown;
     }
 
-    const sortedMessages = messages.sort(
+    return messages
+      .filter((message) => !foldedNotificationUuids.has(String(message.uuid ?? '')))
+      .sort(
       (a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime(),
     );
-    const total = sortedMessages.length;
-
-    if (limit === null) {
-      return sortedMessages;
-    }
-
-    const startIndex = Math.max(0, total - offset - limit);
-    const endIndex = total - offset;
-    const paginatedMessages = sortedMessages.slice(startIndex, endIndex);
-    const hasMore = startIndex > 0;
-
-    return {
-      messages: paginatedMessages,
-      total,
-      hasMore,
-      offset,
-      limit,
-    };
   } catch (error) {
     console.error(`Error reading messages for session ${sessionId}:`, error);
-    return limit === null ? [] : { messages: [], total: 0, hasMore: false };
+    return [];
   }
 }
 
@@ -420,6 +1029,30 @@ const INTERNAL_CONTENT_PREFIXES = [
   'Base directory for this skill:',
 ] as const;
 
+/**
+ * Claude Code 2.1.282+ writes pasted text into the transcript already wrapped as
+ * `<pasted_content id="ID">\nBODY\n</pasted_content id="ID">`. The closing tag
+ * carries the id too, so a generic closing-tag stripper misses it.
+ */
+const PASTED_CONTENT =
+  /<pasted_content id="([^"]*)">\n?([\s\S]*?)\n?<\/pasted_content(?: id="\1")?>/g;
+
+/**
+ * Replaces each well-formed `<pasted_content>` wrapper with its body so a user
+ * message shows the text that was pasted. Unclosed or mismatched-id wrappers are
+ * left untouched, and a message with no wrapper is returned unchanged.
+ */
+function unwrapPastedContent(text: string): string {
+  let unwrapped = false;
+  const result = text.replace(PASTED_CONTENT, (_match, _id: string, body: string) => {
+    unwrapped = true;
+    return body;
+  });
+
+  if (!unwrapped) return text;
+  return result.replace(/^[\r\n]+|[\r\n]+$/g, '');
+}
+
 function isInternalContent(content: string): boolean {
   return INTERNAL_CONTENT_PREFIXES.some((prefix) => content.startsWith(prefix));
 }
@@ -443,20 +1076,6 @@ function stripSystemReminders(content: string): string {
  */
 function stripImageSizeNotes(content: string): string {
   return content.replace(/^\[Image(?: #\d+)?: original \d+x\d+[^\]]*\]$/gm, '').trim();
-}
-
-/**
- * Text pasted into the CLI's composer is recorded wrapped as
- * `<pasted_content id="…">\n…\n</pasted_content id="…">` (long or multi-line
- * pastes). Prompts typed into a live agent's terminal by the server arrive
- * this way, as does anything a person pastes at the terminal — show the text
- * as written. Typed text before a paste stays on its own line.
- */
-function unwrapPastedContent(content: string): string {
-  return content.replace(
-    /\n*<pasted_content id="([^"]*)">\n([\s\S]*?)\n?<\/pasted_content id="\1">\n*/g,
-    (_match, _id: string, body: string, offset: number) => (offset > 0 ? `\n${body}\n` : `${body}\n`),
-  );
 }
 
 /**
@@ -550,12 +1169,167 @@ function buildLocalCommandDisplayText(payload: ClaudeLocalCommandPayload): strin
   return commandArgs ? `${baseCommand} ${commandArgs}` : baseCommand;
 }
 
+/** The `task_status` fields of a normalized message, minus the envelope. */
+type ClaudeTaskStatusEvent = Pick<
+  NormalizedMessage,
+  'event' | 'taskId' | 'toolUseId' | 'taskType' | 'workflowName' | 'description' | 'status' | 'summary' | 'usage' | 'outputFile' | 'agents'
+>;
+
+const readOptionalString = (value: unknown): string | undefined =>
+  typeof value === 'string' && value ? value : undefined;
+
 /**
- * Claude local-command stdout may contain ANSI styling codes because it was
- * captured from the terminal. The web chat should receive readable plain text.
+ * The model an assistant row reports, or undefined when there is nothing
+ * honest to report.
+ *
+ * Rows Claude Code fabricated locally — a usage-limit notice, an API-error
+ * placeholder — are stamped `<synthetic>`; labelling one with a model would
+ * claim a request that never ran, so those are dropped here rather than
+ * guessed at further down.
  */
-function stripAnsiFormatting(text: string): string {
-  return text.replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, '');
+const readAssistantModel = (value: unknown): string | undefined => {
+  const model = readOptionalString(value)?.trim();
+  return model && !isPlaceholderProviderModel(model) ? model : undefined;
+};
+
+/** The CLI's `{total_tokens, tool_uses, duration_ms}` in the app's spelling. */
+function readTaskUsage(value: unknown): TaskUsage | undefined {
+  const usage = readObjectRecord(value);
+  if (!usage) {
+    return undefined;
+  }
+  return {
+    totalTokens: Number(usage.total_tokens) || 0,
+    toolUses: Number(usage.tool_uses) || 0,
+    durationMs: Number(usage.duration_ms) || 0,
+  };
+}
+
+const readOptionalNumber = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+
+/**
+ * The SDK's word on one workflow agent, in the app's spelling.
+ *
+ * The SDK reports `start` for an agent the script has queued as well as one
+ * that is running; only an `agentId` — the transcript the agent writes — tells
+ * the two apart. `progress` is a running agent that has reported, `done` one
+ * that finished, and anything else (`error`, `failed`) one that did not.
+ */
+function readWorkflowAgentState(state: unknown, agentId: string | undefined): WorkflowAgentProgress['state'] {
+  switch (state) {
+    case 'start':
+      return agentId ? 'running' : 'queued';
+    case 'progress':
+      return 'running';
+    case 'done':
+      return 'done';
+    default:
+      return 'failed';
+  }
+}
+
+/**
+ * The per-agent progress a workflow's `task_progress` carries in its
+ * undocumented `workflow_progress`, or undefined when the event has none (an
+ * agent's or shell command's progress, or a workflow that has not spawned).
+ */
+function readWorkflowAgentsProgress(value: unknown): WorkflowAgentProgress[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const agents: WorkflowAgentProgress[] = [];
+  for (const raw of value) {
+    const entry = readObjectRecord(raw);
+    const index = readOptionalNumber(entry?.index);
+    if (!entry || entry.type !== 'workflow_agent' || index === undefined) {
+      continue;
+    }
+    const agentId = readOptionalString(entry.agentId);
+    agents.push({
+      index,
+      label: readOptionalString(entry.label),
+      phase: readOptionalString(entry.phaseTitle),
+      agentId,
+      model: readOptionalString(entry.model),
+      state: readWorkflowAgentState(entry.state, agentId),
+      startedAt: readOptionalNumber(entry.startedAt),
+      lastToolName: readOptionalString(entry.lastToolName),
+      lastToolSummary: readOptionalString(entry.lastToolSummary),
+      promptPreview: readOptionalString(entry.promptPreview),
+      tokens: readOptionalNumber(entry.tokens),
+      toolCalls: readOptionalNumber(entry.toolCalls),
+      durationMs: readOptionalNumber(entry.durationMs),
+      resultPreview: readOptionalString(entry.resultPreview),
+    });
+  }
+  return agents;
+}
+
+/**
+ * Maps one of the SDK's four background-task `system` events onto the
+ * `task_status` fields, or returns null for any other `system` subtype.
+ *
+ * `task_started` and `task_progress` name the tool call that launched the
+ * task; `task_updated` carries only the task id and a patch of what changed,
+ * so the client has to remember the id from the start event. The patch's
+ * `killed` is spelled `stopped` here, the word the task notification and the
+ * history reader already use for a task that ended without an outcome.
+ */
+function readTaskStatusEvent(raw: AnyRecord): ClaudeTaskStatusEvent | null {
+  const taskId = readOptionalString(raw.task_id);
+  if (!taskId) {
+    return null;
+  }
+
+  const shared = {
+    taskId,
+    toolUseId: readOptionalString(raw.tool_use_id),
+  };
+
+  switch (raw.subtype) {
+    case 'task_started':
+      return {
+        ...shared,
+        event: 'started',
+        taskType: readOptionalString(raw.task_type),
+        workflowName: readOptionalString(raw.workflow_name),
+        description: readOptionalString(raw.description),
+      };
+    case 'task_progress':
+      // A workflow's progress reports on each agent it spawned. Its
+      // task-level `last_tool_name` is the current agent's label rather than
+      // a tool — and nothing draws a task's, so it is not forwarded; the
+      // client reads the current agent from `agents`.
+      return {
+        ...shared,
+        event: 'progress',
+        description: readOptionalString(raw.description),
+        summary: readOptionalString(raw.summary),
+        usage: readTaskUsage(raw.usage),
+        agents: readWorkflowAgentsProgress(raw.workflow_progress),
+      };
+    case 'task_updated': {
+      const patched = readOptionalString(readObjectRecord(raw.patch)?.status);
+      return {
+        ...shared,
+        event: 'updated',
+        status: patched === 'killed' ? 'stopped' : patched,
+      };
+    }
+    case 'task_notification':
+      return {
+        ...shared,
+        event: 'notification',
+        status: readOptionalString(raw.status),
+        summary: readOptionalString(raw.summary),
+        usage: readTaskUsage(raw.usage),
+        outputFile: readOptionalString(raw.output_file),
+      };
+    default:
+      return null;
+  }
 }
 
 /**
@@ -607,7 +1381,7 @@ function normalizeUserTextRow(
   // command — re-label it as assistant text so the flow reads correctly.
   const localCommandStdout = extractTaggedContent(text, 'local-command-stdout');
   if (localCommandStdout !== null) {
-    const stdoutText = stripAnsiFormatting(localCommandStdout).trim();
+    const stdoutText = stripAnsiSequences(localCommandStdout).trim();
     if (!stdoutText) {
       return [];
     }
@@ -638,10 +1412,12 @@ function normalizeUserTextRow(
     })];
   }
 
-  const cleaned = stripImageSizeNotes(stripSystemReminders(text));
-  if (!cleaned || isInternalContent(cleaned)) {
+  const stripped = stripImageSizeNotes(stripSystemReminders(text));
+  if (!stripped || isInternalContent(stripped)) {
     return [];
   }
+  // Text nothing was stripped from is shown as written, surrounding white space included.
+  const cleaned = stripped === text.trim() ? text : stripped;
   return [createNormalizedMessage({
     id,
     sessionId,
@@ -718,12 +1494,58 @@ export function deriveContextUsage(raws: unknown[]): { usedTokens: number; windo
   return null;
 }
 
+type ClaudeSessionsProviderOptions = {
+  /**
+   * When the CLI run behind a session started, or null when none is up.
+   * Injected so history tests can pin what a stopped run reads as without
+   * driving a real SDK run.
+   */
+  getLiveRunStartTime?: LiveRunStartTimeProbe;
+};
+
 export class ClaudeSessionsProvider implements IProviderSessions {
+  private readonly getLiveRunStartTime: LiveRunStartTimeProbe;
+
+  constructor({ getLiveRunStartTime = getClaudeSDKSessionStartTime }: ClaudeSessionsProviderOptions = {}) {
+    this.getLiveRunStartTime = getLiveRunStartTime;
+  }
+
   /**
    * Normalizes one Claude JSONL entry or live SDK stream event into the shared
    * message shape consumed by REST and WebSocket clients.
+   *
+   * Every user turn it produces is stamped with the transcript row's `uuid`,
+   * which is the anchor "edit this message" and "fork from here" address. It is
+   * applied here rather than at each `createNormalizedMessage` call because the
+   * row-shape branches below have several exits, and an anchor missing from one
+   * of them would show up as a message the user silently cannot edit.
    */
   normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
+    const messages = this.normalizeMessageRows(rawMessage, sessionId);
+    // Show the text that was pasted, not the wrapper tags Claude Code stores it in.
+    for (const message of messages) {
+      if (message.role === 'user' && message.kind === 'text' && typeof message.content === 'string') {
+        message.content = unwrapPastedContent(message.content);
+      }
+    }
+    // A synthesized id is useless as an anchor — it changes on every read — so
+    // a row without its own uuid produces messages with no anchor at all.
+    const raw = readObjectRecord(rawMessage);
+    // An attachment row (a message steered into a running turn) is part of the
+    // turn it joined, not a turn of its own, so it is no place to edit from.
+    const anchorId = raw?.type !== 'attachment' && typeof raw?.uuid === 'string' && raw.uuid ? raw.uuid : null;
+    if (anchorId) {
+      for (const message of messages) {
+        if (message.role === 'user') {
+          message.transcriptAnchorId = anchorId;
+        }
+      }
+    }
+
+    return messages;
+  }
+
+  private normalizeMessageRows(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
     const raw = readObjectRecord(rawMessage);
     if (!raw) {
       return [];
@@ -741,6 +1563,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     // message — `{ message: { role: 'user', content: [...] } }` with no uuid
     // and no timestamp — so it rendered as a second copy of the user's prompt,
     // stamped with the time the history was read. Bookkeeping, never a chat row.
+    // (The history reader drops these rows itself; relay events come straight here.)
     if (typeof raw.type === 'string' && raw.type.startsWith('api-request')) {
       return [];
     }
@@ -770,15 +1593,137 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       return messages;
     }
 
+    // A message steered into a running turn that Claude read at a tool-call
+    // boundary is stored as a `queued_command` attachment of that turn rather
+    // than as a user row. It reads as the user's message, at the point Claude
+    // read it — under the id it was sent with (`source_uuid`), which is the id
+    // the live echo carried, so the two reconcile into one bubble.
+    // `commandMode` other than `prompt` (task notifications and the like) is
+    // the CLI talking to itself, not the user.
+    if (raw.type === 'attachment') {
+      const attachment = readObjectRecord(raw.attachment);
+      const commandMode = attachment?.commandMode ?? 'prompt';
+      if (attachment?.type === 'queued_command' && commandMode === 'prompt' && attachment.prompt) {
+        return this.normalizeMessageRows({
+          type: 'user',
+          uuid: typeof attachment.source_uuid === 'string' && attachment.source_uuid ? attachment.source_uuid : baseId,
+          timestamp: ts,
+          message: { role: 'user', content: attachment.prompt },
+        }, sessionId);
+      }
+    }
+
+    // The live stream reports on background work — a launched workflow, agent
+    // or shell command — through four `system` subtypes that the transcript
+    // never records. They normalize to one `task_status` kind so the client
+    // can keep a workflow's card current while it runs; before this they fell
+    // through every branch below and were dropped.
+    if (raw.type === 'system') {
+      const taskStatus = readTaskStatusEvent(raw);
+      if (taskStatus) {
+        return [createNormalizedMessage({
+          id: baseId,
+          sessionId,
+          timestamp: ts,
+          provider: PROVIDER,
+          kind: 'task_status',
+          ...taskStatus,
+        })];
+      }
+    }
+
+    // Newer Claude Code versions record a local command's output (/usage,
+    // /context) as a `system` row rather than a "user" one. The live stream
+    // sends the same text as an assistant row with this uuid, so the id matches
+    // its first part and the reply does not show twice.
+    if (raw.type === 'system' && raw.subtype === 'local_command' && typeof raw.content === 'string') {
+      const stdout = extractTaggedContent(raw.content, 'local-command-stdout');
+      const stdoutText = stdout === null ? '' : stripAnsiSequences(stdout).trim();
+      if (!stdoutText) {
+        return [];
+      }
+      return [createNormalizedMessage({
+        id: `${baseId}_0`,
+        sessionId,
+        timestamp: ts,
+        provider: PROVIDER,
+        kind: 'text',
+        role: 'assistant',
+        content: stdoutText,
+        isLocalCommandStdout: true,
+      })];
+    }
+
+    // A compaction is the most expensive thing a long session does without
+    // being asked, and neither record that describes it survives the branches
+    // below: `system` events normalize to nothing. Both become one ordinary
+    // assistant row, so a client that knows nothing of `compact` still reads
+    // the sentence, while one that does can draw it as a row of its own.
+    if (raw.type === 'system' && (raw.subtype === 'compact_boundary' || raw.subtype === 'status')) {
+      const compactionRow = (content: string, compact: CompactionInfo): NormalizedMessage[] => [
+        createNormalizedMessage({
+          id: `${baseId}_compact`,
+          sessionId,
+          timestamp: ts,
+          provider: PROVIDER,
+          kind: 'text',
+          role: 'assistant',
+          content,
+          compact,
+        }),
+      ];
+
+      if (raw.subtype === 'compact_boundary') {
+        // `compact_metadata` live, `compactMetadata` on disk.
+        const metadata = readObjectRecord(raw.compact_metadata ?? raw.compactMetadata) ?? {};
+        const trigger = metadata.trigger === 'manual' ? 'manual' : 'auto';
+        const preTokens = Number(metadata.pre_tokens ?? metadata.preTokens) || 0;
+        const postTokens = Number(metadata.post_tokens ?? metadata.postTokens) || 0;
+        const durationMs = Number(metadata.duration_ms ?? metadata.durationMs) || 0;
+        const said = ['Compacted', trigger];
+        if (preTokens) {
+          said.push(postTokens
+            ? `${formatTokenCount(preTokens)} → ${formatTokenCount(postTokens)} tokens`
+            : `${formatTokenCount(preTokens)} tokens`);
+        }
+        if (durationMs) {
+          said.push(formatDuration(durationMs));
+        }
+
+        return compactionRow(said.join(' · '), {
+          phase: 'done',
+          trigger,
+          preTokens,
+          postTokens,
+          durationMs,
+        });
+      }
+
+      // A status message reports several things, and compaction is the only one
+      // with anything to say: every other turn sends `requesting` or nothing.
+      if (raw.status === 'compacting') {
+        return compactionRow('Compacting conversation…', { phase: 'running' });
+      }
+      if (raw.compact_result === 'failed') {
+        const error = typeof raw.compact_error === 'string' ? raw.compact_error : null;
+        return compactionRow(`Compaction failed${error ? `: ${error}` : ''}`, {
+          phase: 'failed',
+          error,
+        });
+      }
+
+      return [];
+    }
+
     /**
-     * Claude writes a number of `system` rows to the transcript. Most are
-     * internal bookkeeping the CLI never renders (turn_duration, stop_hook_summary,
-     * away_summary, scheduled_task_fire, bridge_status, local_command, ...), but a
-     * few ARE shown to the user in the terminal and must be mirrored here so the
-     * web transcript matches what the operator saw:
-     *   - api_error        → a real error line (overload/retry, request failures)
-     *   - compact_boundary → the "Conversation compacted" divider
-     *   - informational    → notices like "Unknown command: /admin"
+     * MYMU: Claude writes a number of other `system` rows to the transcript.
+     * Most are internal bookkeeping the CLI never renders (turn_duration,
+     * stop_hook_summary, away_summary, scheduled_task_fire, bridge_status, ...),
+     * but two ARE shown to the user in the terminal and must be mirrored here so
+     * the web transcript matches what the operator saw:
+     *   - api_error     → a real error line (overload/retry, request failures)
+     *   - informational → notices like "Unknown command: /admin"
+     * (Task status, local command output and compaction are handled above.)
      */
     if (raw.type === 'system' && raw.isMeta !== true) {
       const subtype = typeof raw.subtype === 'string' ? raw.subtype : '';
@@ -799,7 +1744,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
             content: errMsg,
           }));
         }
-      } else if (subtype === 'compact_boundary' || subtype === 'informational') {
+      } else if (subtype === 'informational') {
         const text = typeof raw.content === 'string' ? raw.content : '';
         if (text.trim()) {
           messages.push(createNormalizedMessage({
@@ -816,29 +1761,6 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       }
       return messages;
     }
-
-    /**
-     * A tool_result's content can be an array of blocks — including IMAGE blocks
-     * whose base64 payload runs to hundreds of KB. JSON.stringify'ing that into
-     * the normalized `content` shipped megabyte "text" rows that clients then
-     * try to LAY OUT as text (the iOS app froze for seconds per frame on such a
-     * conversation). Extract the text, replace binary blocks with a marker.
-     */
-    const summarizeToolResultContent = (content: unknown): string => {
-      if (typeof content === 'string') return content;
-      if (!Array.isArray(content)) return JSON.stringify(content) ?? '';
-      return content
-        .map((p: AnyRecord) => {
-          if (p?.type === 'text') return String(p.text ?? '');
-          if (p?.type === 'image') {
-            const mime = (p?.source as AnyRecord | undefined)?.media_type || 'image';
-            return `[image: ${mime}]`;
-          }
-          return `[${String(p?.type ?? 'block')}]`;
-        })
-        .filter(Boolean)
-        .join('\n');
-    };
 
     if (raw.message?.role === 'user' && raw.message?.content && raw.isMeta !== true) {
       // Harness-injected content rides in as user-role rows. The relay marks it:
@@ -877,10 +1799,16 @@ export class ClaudeSessionsProvider implements IProviderSessions {
               provider: PROVIDER,
               kind: 'tool_result',
               toolId: part.tool_use_id,
-              content: summarizeToolResultContent(part.content),
+              content: readToolResultText(part.content),
               isError: Boolean(part.is_error),
-              subagentTools: raw.subagentTools,
-              toolUseResult: raw.toolUseResult,
+              // `toolUseResult` on disk, `tool_use_result` on the live SDK
+              // stream. Reading only the transcript key meant a live agent
+              // launch reached the client with no `isAsync`, so the card could
+              // not tell the launch acknowledgement from an answer. The stream
+              // value is the tool's whole structured output — an Edit carries
+              // the file it edited — so it gets the same per-string cap the
+              // transcript path applies before anything is sent or buffered.
+              toolUseResult: truncateNestedOutput(raw.toolUseResult ?? raw.tool_use_result),
             }));
           } else if (part.type === 'text') {
             // MYMU merge: upstream's files-input parsing + MyMu's user-row
@@ -1061,12 +1989,19 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     }
 
     if (raw.message?.role === 'assistant' && raw.message?.content) {
-      // Absolute context position rides on every assistant frame so live clients
+      // Which model actually answered. It rides on the assistant row itself in
+      // both the transcript and the live SDK stream, so history renders it
+      // retroactively with no migration. Only prose carries it: a tool call has
+      // no footer to show it in, and a locally-fabricated row (`<synthetic>`,
+      // e.g. the usage-limit notice) gets no label rather than a guessed one.
+      const answeredByModel = readAssistantModel(raw.message.model);
+      // The SDK answers a local command such as /usage with a synthetic
+      // assistant row and keeps the raw output beside it.
+      const localCommandFlag = typeof raw.local_command_source === 'string' ? { isLocalCommandStdout: true } : {};
+      // MYMU: absolute context position rides on every assistant frame so live clients
       // can tick a "tokens this turn" counter (absolute → replay/dedup safe).
       const contextTokens = usageContextTokens(raw.message?.usage) ?? undefined;
-      // Per-turn model for clients; '<synthetic>' marks harness rows, not a model.
-      const rawModel = typeof raw.message.model === 'string' ? raw.message.model : '';
-      const model = rawModel && !rawModel.startsWith('<') ? rawModel : undefined;
+
       if (Array.isArray(raw.message.content)) {
         let partIndex = 0;
         for (const part of raw.message.content) {
@@ -1080,7 +2015,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
               role: 'assistant',
               content: part.text,
               contextTokens,
-              model,
+              model: answeredByModel,
+              ...localCommandFlag,
             }));
           } else if (part.type === 'tool_use') {
             messages.push(createNormalizedMessage({
@@ -1116,7 +2052,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
           role: 'assistant',
           content: raw.message.content,
           contextTokens,
-          model,
+          model: answeredByModel,
         }));
       }
       return messages;
@@ -1126,14 +2062,195 @@ export class ClaudeSessionsProvider implements IProviderSessions {
   }
 
   /**
+   * Finds the row to resume *through* so that `anchorId`'s turn is replaced.
+   *
+   * Walks up the `parentUuid` chain to the nearest assistant row, because the
+   * SDK's `resumeSessionAt` is documented against assistant message ids — the
+   * user row's immediate parent can be an attachment or an injected note.
+   * Returns `null` when nothing precedes the edited prompt, which means the
+   * conversation should start over rather than resume.
+   */
+  async resolveEditAnchor(
+    sessionId: string,
+    anchorId: string,
+  ): Promise<{ found: boolean; resumeThroughId: string | null }> {
+    const session = sessionsDb.getSessionById(sessionId);
+    const jsonlPath = session?.jsonl_path;
+    const providerSessionId = session?.provider_session_id;
+    if (!jsonlPath || !providerSessionId) {
+      return { found: false, resumeThroughId: null };
+    }
+
+    const rows = await readTranscriptRowsMaybeSudo(jsonlPath, providerSessionId);
+    const byUuid = new Map<string, AnyRecord>();
+    for (const row of rows) {
+      if (typeof row.uuid === 'string') {
+        byUuid.set(row.uuid, row);
+      }
+    }
+
+    const target = byUuid.get(anchorId);
+    if (!target) {
+      return { found: false, resumeThroughId: null };
+    }
+
+    const visited = new Set<string>([anchorId]);
+    let parentUuid: unknown = target.parentUuid;
+    while (typeof parentUuid === 'string' && !visited.has(parentUuid)) {
+      visited.add(parentUuid);
+      const parent = byUuid.get(parentUuid);
+      if (!parent) {
+        break;
+      }
+      if (parent.type === 'assistant') {
+        return { found: true, resumeThroughId: parentUuid };
+      }
+      parentUuid = parent.parentUuid;
+    }
+
+    return { found: true, resumeThroughId: null };
+  }
+
+  /**
+   * Reads one workflow agent's timeline from the transcript the run wrote for
+   * it, under `<projectDir>/<providerSessionId>/subagents/workflows/<runId>/`
+   * — the only place it exists, since the SDK never streams a workflow agent's
+   * rows to the parent session.
+   *
+   * The journal beside it settles the agent when it has; short of that the
+   * agent is running only while the process that spawned it is — the same
+   * rule history applies to a launch row, keyed here on the agent's first row
+   * rather than the launch's.
+   */
+  async readWorkflowAgentActivity(
+    sessionId: string,
+    runId: string,
+    agentId: string,
+  ): Promise<WorkflowAgentActivity | null> {
+    const session = sessionsDb.getSessionById(sessionId);
+    const jsonlPath = session?.jsonl_path;
+    const providerSessionId = session?.provider_session_id;
+    if (!jsonlPath || !providerSessionId) {
+      return null;
+    }
+
+    const transcriptDir = path.join(path.dirname(jsonlPath), providerSessionId, 'subagents', 'workflows', runId);
+    const transcriptPath = path.join(transcriptDir, `agent-${agentId}.jsonl`);
+    try {
+      await fsp.access(transcriptPath);
+    } catch {
+      return null;
+    }
+
+    const [transcript, journalAgents] = await Promise.all([
+      readClaudeSubagentTranscript(transcriptPath),
+      readWorkflowJournal(transcriptDir),
+    ]);
+    const journalAgent = journalAgents.find((agent) => agent.id === agentId);
+
+    let status: WorkflowAgentActivity['agent']['status'];
+    if (journalAgent && journalAgent.status !== 'running') {
+      status = journalAgent.status;
+    } else {
+      const liveRunStartedAt = this.getLiveRunStartTime(sessionId) ?? this.getLiveRunStartTime(providerSessionId);
+      status = liveRunStartedAt !== null && Date.parse(transcript.startedAt ?? '') >= liveRunStartedAt
+        ? 'running'
+        : 'stopped';
+    }
+
+    return {
+      agent: {
+        id: agentId,
+        label: journalAgent?.label,
+        model: transcript.model,
+        status,
+      },
+      activity: transcript.activity
+        .slice(-MAX_TRANSMITTED_SUBAGENT_ACTIVITIES)
+        .map(truncateSubagentActivity),
+      activityCount: transcript.activity.length,
+    };
+  }
+
+  /**
+   * Adds each spawned agent's timeline to the rows that show one, reading the
+   * agent's own transcript for it. Returns the rows in the order given, one
+   * for one; a row that gains a timeline is a copy, so rows that are kept
+   * between requests stay as they are.
+   *
+   * This is the second half of reading history: `fetchHistory` leaves it to
+   * its caller when asked to (`deferSubagentTimelines`), so that the agents
+   * of a long session are read for the page that is sent and not for all of
+   * it.
+   */
+  async attachSubagentTimelines(
+    messages: NormalizedMessage[],
+    source: SubagentTimelineSource,
+  ): Promise<NormalizedMessage[]> {
+    if (!messages.some((message) => message.subagent)) {
+      return messages;
+    }
+
+    const jsonlPath = source.transcriptPath ?? sessionsDb.getSessionById(source.sessionId)?.jsonl_path;
+    if (!jsonlPath) {
+      return messages;
+    }
+    const projectDirectory = path.dirname(jsonlPath);
+
+    const completed: NormalizedMessage[] = [];
+    for (const message of messages) {
+      const launched = message.subagent;
+      const located = launched
+        ? await findClaudeSubagentTranscript(projectDirectory, source.providerSessionId, launched.id)
+        : null;
+      if (!launched || !located) {
+        completed.push(message);
+        continue;
+      }
+
+      const [timeline, meta] = await Promise.all([
+        readClaudeSubagentTimeline(located.transcriptPath),
+        readClaudeSubagentMeta(located.metaPath),
+      ]);
+
+      completed.push({
+        ...message,
+        subagentTools: timeline.activity.length > 0 ? timeline.activity : undefined,
+        subagent: {
+          id: launched.id,
+          name: meta.agentType,
+          type: meta.agentType,
+          description: meta.description ?? launched.description,
+          model: timeline.model ?? launched.model,
+          activityCount: timeline.activityCount,
+          status: launched.status,
+        },
+      });
+    }
+
+    return completed;
+  }
+
+  /**
    * Loads Claude JSONL history for a project/session and returns normalized
    * messages, preserving the existing pagination behavior from projects.js.
    */
-  /**
-   * Builds the normalized message list from raw JSONL rows: pairs tool results
-   * back onto their tool_use messages and carries subagent tool data across.
-   */
-  private normalizeRawMessages(rawMessages: AnyRecord[], sessionId: string): NormalizedMessage[] {
+  async fetchHistory(
+    sessionId: string,
+    options: FetchHistoryOptions = {},
+  ): Promise<FetchHistoryResult> {
+    const { limit = null, offset = 0 } = options;
+    const providerSessionId = options.providerSessionId ?? sessionId;
+
+    // The whole history is read first so `total` reflects frontend-normalized
+    // messages, not raw JSONL records.
+    const rawMessages = await readHistoryRows(
+      sessionId,
+      providerSessionId,
+      this.getLiveRunStartTime,
+      options.transcriptPath,
+    );
+
     const toolResultMap = new Map<string, ClaudeToolResult>();
     for (const raw of rawMessages) {
       if (raw.message?.role === 'user' && Array.isArray(raw.message?.content)) {
@@ -1142,7 +2259,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
             toolResultMap.set(part.tool_use_id, {
               content: part.content,
               isError: Boolean(part.is_error),
-              subagentTools: raw.subagentTools,
+              subagent: raw.subagent,
+              workflow: raw.workflow,
               toolUseResult: raw.toolUseResult,
             });
           }
@@ -1163,91 +2281,44 @@ export class ClaudeSessionsProvider implements IProviderSessions {
         }
 
         msg.toolResult = {
-          content: typeof toolResult.content === 'string'
-            ? toolResult.content
-            : JSON.stringify(toolResult.content),
+          content: readToolResultText(toolResult.content),
           isError: toolResult.isError,
           toolUseResult: toolResult.toolUseResult,
         };
-        msg.subagentTools = toolResult.subagentTools;
+        msg.subagent = toolResult.subagent;
+        msg.workflow = toolResult.workflow;
       }
     }
 
-    return normalized;
-  }
-
-  private countConversationMessages(normalized: NormalizedMessage[]): number {
-    let total = 0;
-    for (const msg of normalized) {
-      if (msg.kind !== 'tool_result') {
-        total += 1;
-      }
-    }
-    return total;
-  }
-
-  async fetchHistory(
-    sessionId: string,
-    options: FetchHistoryOptions = {},
-  ): Promise<FetchHistoryResult> {
-    const { limit = null, offset = 0 } = options;
+    // Everything the transcript draws, and nothing else — so a page of N rows
+    // is N rows the user sees, and `total` counts the same thing.
+    const transcript = prepareTranscriptMessages(normalized);
+    const total = transcript.length;
     const normalizedOffset = Math.max(0, offset);
     const normalizedLimit = limit === null ? null : Math.max(0, limit);
-
-    // Windowed request (open a conversation / scroll up): read only the tail of
-    // the transcript instead of the whole file. The full read is reserved for an
-    // explicit "Load all" (limit === null) so large sessions open instantly.
-    if (normalizedLimit !== null) {
-      try {
-        // Over-read raw rows: normalization expands some rows (assistant
-        // multi-block) and drops others (tool_result), so raw count != message
-        // count. The 4x + 64 budget reliably yields >= the requested window.
-        const budget = (normalizedOffset + normalizedLimit) * 4 + 64;
-        // The DB row is keyed by the app-facing session id, but the JSONL rows on
-        // disk carry the provider-native id — filter the tail by the latter (as the
-        // full-read path does), else a session whose app id != provider id (renamed/
-        // resumed/re-synced) opens EMPTY even though its transcript is intact.
-        const providerSessionId = options.providerSessionId ?? sessionId;
-        const { messages: rawTail, reachedStart } = await getSessionTail(sessionId, budget, providerSessionId);
-        const normalized = this.normalizeRawMessages(rawTail, sessionId);
-
-        const totalNormalized = normalized.length;
-        const start = Math.max(0, totalNormalized - normalizedOffset - normalizedLimit);
-        const end = Math.max(0, totalNormalized - normalizedOffset);
-        const messages = normalized.slice(start, end);
-        // The real total needs a full read; only report it when the tail already
-        // spans the whole transcript. The UI hides the count when total is 0.
-        const total = reachedStart ? this.countConversationMessages(normalized) : 0;
-        const hasMore = !reachedStart || start > 0;
-
-        return {
-          messages, total, hasMore, offset: normalizedOffset, limit: normalizedLimit,
-          context: deriveContextUsage(rawTail) ?? undefined,
-        };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.warn(`[ClaudeProvider] Failed to load session tail ${sessionId}:`, message);
-        return { messages: [], total: 0, hasMore: false, offset: normalizedOffset, limit: normalizedLimit };
-      }
-    }
-
-    // Full read — "Load all".
-    const providerSessionId = options.providerSessionId ?? sessionId;
-    let result: ClaudeHistoryResult;
-    try {
-      result = await getSessionMessages(sessionId, providerSessionId, null, 0);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[ClaudeProvider] Failed to load session ${sessionId}:`, message);
-      return { messages: [], total: 0, hasMore: false, offset: 0, limit: null };
-    }
-
-    const rawMessages = Array.isArray(result) ? result : (result.messages || []);
-    const normalized = this.normalizeRawMessages(rawMessages, sessionId);
-    const total = this.countConversationMessages(normalized);
+    const { page, hasMore } = sliceTailPage(transcript, normalizedLimit, normalizedOffset);
 
     return {
-      messages: normalized, total, hasMore: false, offset: 0, limit: null,
+      messages: options.deferSubagentTimelines
+        ? page
+        : await this.attachSubagentTimelines(page, {
+          sessionId,
+          providerSessionId,
+          transcriptPath: options.transcriptPath,
+        }),
+      total,
+      hasMore,
+      offset: normalizedOffset,
+      limit: normalizedLimit,
+      // Carried on every page, like the Codex and OpenCode readers do, so the
+      // composer's counter tracks the conversation instead of being frozen at
+      // whatever it was when the session was opened.
+      tokenUsage: summarizeClaudeTokenUsage(
+        rawMessages,
+        undefined,
+        getReportedClaudeContextWindow(providerSessionId),
+      ),
+      // MYMU: context-window fullness for the apps' context meter.
       context: deriveContextUsage(rawMessages) ?? undefined,
     };
   }

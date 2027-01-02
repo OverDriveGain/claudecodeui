@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 
 import { artifactLinkKind, extractArtifactLinks } from './artifactLinks';
 import { fittedSize, isFittablePhoto } from './photoFit';

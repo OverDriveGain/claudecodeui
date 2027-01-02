@@ -1,6 +1,7 @@
 import express from 'express';
 import multer from 'multer';
 
+import { createAssetUploadMiddleware } from '@/modules/assets/upload.middleware.js';
 import {
   buildStoredAttachmentRecords,
   buildStoredImageRecords,
@@ -22,6 +23,10 @@ const MYMU_MAX_ASSET_MB = Math.max(
   Number.parseInt(process.env.CCUI_MAX_ATTACHMENT_MB ?? '', 10) || 1024,
 );
 const MYMU_MAX_ASSET_SIZE_BYTES = MYMU_MAX_ASSET_MB * 1024 * 1024;
+// MYMU: deployment policy allows large attachments — images and files share the
+// env-tunable cap above instead of the stock 5 MB / 10 MB.
+const IMAGE_UPLOAD_LIMITS = { fileSize: MYMU_MAX_ASSET_SIZE_BYTES, files: 5 };
+const FILE_UPLOAD_LIMITS = { fileSize: MYMU_MAX_ASSET_SIZE_BYTES, files: 10 };
 
 /**
  * MYMU: turn a multer/upload rejection into a specific, user-facing reason.
@@ -39,6 +44,28 @@ function uploadErrorMessage(err: unknown): string {
   if (code === 'LIMIT_FILE_COUNT') return 'Too many files — up to 10 at once.';
   if (err instanceof Error && err.message) return err.message;
   return 'Upload failed';
+}
+
+/**
+ * MYMU: answers an over-the-cap upload with the MyMu reason (the cap in GB/MB
+ * and where to send a bigger file) before the shared upload middleware words
+ * it; every other failure falls through to that middleware unchanged.
+ */
+function withMymuFileSizeMessage(upload: express.RequestHandler): express.RequestHandler {
+  return (req, res, next) => {
+    upload(req, res, (err?: unknown) => {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        if (res.destroyed || res.headersSent) return;
+        res.status(413).json({
+          error: uploadErrorMessage(err),
+          code: err.code,
+          requestId: res.getHeader('X-Upload-Request-ID'),
+        });
+        return;
+      }
+      next(err);
+    });
+  };
 }
 
 // Multer writes uploads straight into the global assets folder; the service
@@ -65,38 +92,27 @@ const upload = multer({
       cb(new Error('Invalid file type. Only JPEG, PNG, GIF, WebP, and SVG are allowed.'));
     }
   },
-  limits: {
-    // MYMU: deployment policy allows large attachments (env-tunable, default 200MB)
-    fileSize: MYMU_MAX_ASSET_SIZE_BYTES,
-    files: 10,
-  },
+  limits: IMAGE_UPLOAD_LIMITS,
 });
 
 const attachmentUpload = multer({
   storage,
-  limits: {
-    fileSize: MYMU_MAX_ASSET_SIZE_BYTES, // MYMU: same 200MB policy as images
-    files: 10,
-  },
+  limits: FILE_UPLOAD_LIMITS,
 });
 
 /**
  * Stores chat image attachments in the global `~/.cloudcli/assets` folder and
  * returns their absolute paths for use in provider prompts and chat history.
  */
-router.post('/images', (req, res) => {
-  upload.array('images', 5)(req, res, (err: unknown) => {
-    if (err) {
-      return res.status(400).json({ error: uploadErrorMessage(err) });
-    }
+router.post('/images', createAssetUploadMiddleware(withMymuFileSizeMessage(upload.array('images', IMAGE_UPLOAD_LIMITS.files)), {
+  kind: 'images', maxBytes: IMAGE_UPLOAD_LIMITS.fileSize, maxFiles: IMAGE_UPLOAD_LIMITS.files,
+}), (req, res) => {
+  const files = Array.isArray(req.files) ? req.files : [];
+  if (files.length === 0) {
+    return res.status(400).json({ error: 'No image files provided' });
+  }
 
-    const files = Array.isArray(req.files) ? req.files : [];
-    if (files.length === 0) {
-      return res.status(400).json({ error: 'No image files provided' });
-    }
-
-    res.json({ images: buildStoredImageRecords(files) });
-  });
+  res.json({ images: buildStoredImageRecords(files) });
 });
 
 /**
@@ -105,19 +121,15 @@ router.post('/images', (req, res) => {
  * tools; uploads are capped at 10 files and the MyMu attachment cap (1 GB) per
  * file — bigger files go through the project Files upload, which streams to disk.
  */
-router.post('/files', (req, res) => {
-  attachmentUpload.array('files', 10)(req, res, (err: unknown) => {
-    if (err) {
-      return res.status(400).json({ error: uploadErrorMessage(err) });
-    }
+router.post('/files', createAssetUploadMiddleware(withMymuFileSizeMessage(attachmentUpload.array('files', FILE_UPLOAD_LIMITS.files)), {
+  kind: 'files', maxBytes: FILE_UPLOAD_LIMITS.fileSize, maxFiles: FILE_UPLOAD_LIMITS.files,
+}), (req, res) => {
+  const files = Array.isArray(req.files) ? req.files : [];
+  if (files.length === 0) {
+    return res.status(400).json({ error: 'No files provided' });
+  }
 
-    const files = Array.isArray(req.files) ? req.files : [];
-    if (files.length === 0) {
-      return res.status(400).json({ error: 'No files provided' });
-    }
-
-    res.json({ attachments: buildStoredAttachmentRecords(files) });
-  });
+  res.json({ attachments: buildStoredAttachmentRecords(files) });
 });
 
 /**

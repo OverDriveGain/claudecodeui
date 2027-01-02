@@ -16,7 +16,10 @@ export default {
     extend: {
       fontFamily: {
         sans: ['"Encode Sans"', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', '"Helvetica Neue"', 'Arial', 'sans-serif'],
-        serif: ['"Source Serif 4"', 'Georgia', 'Cambria', '"Times New Roman"', 'serif'],
+        serif: ['"Source Serif 4"', 'Merriweather', 'Georgia', 'Cambria', '"Times New Roman"', 'serif'],
+        // Chat messages. The variable carries the font the user chose in
+        // Settings (src/shared/chatFont.ts); without one this is the serif stack.
+        chat: ['var(--chat-font-family, "Source Serif 4")', 'Merriweather', 'Georgia', 'Cambria', '"Times New Roman"', 'serif'],
       },
       colors: {
         border: "hsl(var(--border))",

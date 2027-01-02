@@ -2,7 +2,7 @@
 // The projects payload reports every live-agent row as `claude`, so anything
 // that needs the real harness (model catalog, labels, logo, capability matrix)
 // must resolve it from the id — one rule, used everywhere.
-import type { LLMProvider, LiveHarnessProvider } from '../types/app';
+import type { LLMProvider, LiveHarnessProvider } from '@/shared/types';
 
 const LIVE_AGENT_PREFIXES: ReadonlyArray<readonly [string, LLMProvider]> = [
   ['ocs_', 'opencode'],

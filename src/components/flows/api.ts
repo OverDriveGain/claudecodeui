@@ -1,5 +1,5 @@
-import { authenticatedFetch } from '../../utils/api';
-import { errorText, readErrorResponse } from '../../utils/readError';
+import { authenticatedFetch } from '@/shared/api';
+import { errorText, readErrorResponse } from '@/utils/readError';
 
 import type {
   Flow,

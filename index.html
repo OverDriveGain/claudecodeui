@@ -10,6 +10,15 @@
 
     <!-- Self-hosted Source Serif 4 (Claude-like wide serif for conversation text) -->
     <link rel="stylesheet" href="/fonts/source-serif-4.css" />
+    <!-- Load optional fonts without blocking startup when Google Fonts is unreachable. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Encode+Sans:wght@400;500;600;700&family=Merriweather:ital,wght@0,400;0,700;1,400;1,700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.onload=null;this.media='all'"
+    />
 
     <!-- PWA Manifest -->
     <link rel="manifest" href="/manifest.json" crossorigin="use-credentials"  />
@@ -31,7 +40,7 @@
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
+    <script type="module" src="/src/main.tsx"></script>
     
     <!-- Service Worker Registration -->
     <script>
