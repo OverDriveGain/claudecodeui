@@ -10,7 +10,8 @@ export const PROTOCOL_VERSION = 1;
 export const PROLOGUE_RELAY = 'mymu-relay-v1';
 export const PROLOGUE_PAIR = 'mymu-pair-v1';
 export const PROLOGUE_E2E = 'mymu-e2e-v1';
-export const PAIRING_ORIGIN = 'https://mymu.kaxtus.com'; // placeholder domain (design §13)
+export const PAIRING_ORIGIN = 'https://mymultibrain.app';
+export const LEGACY_PAIRING_ORIGIN = 'https://mymu.kaxtus.com'; // links made before the move to mymultibrain.app
 export const PAIRING_SCHEME = 'mymu://pair';
 
 // ---- relay hello -----------------------------------------------------------
@@ -84,7 +85,7 @@ export function parsePairingLink(link) {
   const at = link.indexOf('#');
   if (at < 0) throw new ProtoError('bad_link');
   const base = link.slice(0, at);
-  if (base !== PAIRING_ORIGIN + '/p' && base !== PAIRING_SCHEME) throw new ProtoError('bad_link');
+  if (base !== PAIRING_ORIGIN + '/p' && base !== LEGACY_PAIRING_ORIGIN + '/p' && base !== PAIRING_SCHEME) throw new ProtoError('bad_link');
   const q = new URLSearchParams(link.slice(at + 1));
   if (q.get('v') !== '1') throw new ProtoError('version_unsupported');
   const out = { h: q.get('h'), r: q.get('r'), c: q.get('c'), n: q.get('n') || '' };
