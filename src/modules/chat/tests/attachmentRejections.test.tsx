@@ -11,7 +11,7 @@ import { MAX_CHAT_ATTACHMENT_COUNT } from '@/shared/constants';
 import type { PermissionMode, Project } from '@/shared/types';
 
 /**
- * Attaching several files at once used to drop any file over the 10 MB limit
+ * Attaching several files at once used to drop any file over the size limit (1 GB in this edition)
  * without a word: react-dropzone set it aside before `onDrop`, and the only
  * error state was keyed to chips the refused file never got. Picking more than
  * the count limit in one go refused the whole pick, also silently. Every
@@ -87,7 +87,7 @@ test('a file over the size limit in a multi-file pick is reported, and the rest 
   await pick([
     fileOfSize('notes.docx', 40 * 1024, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
     fileOfSize('medium.pdf', 5.5 * MB),
-    fileOfSize('large.pdf', 12 * MB),
+    fileOfSize('large.pdf', 1200 * MB),
   ]);
 
   await waitFor(() => assert.equal(latest.attachedFiles.length, 2));
@@ -117,14 +117,14 @@ test('a later pick that overfills the composer names the files left out', async 
 
 test('a clean pick clears the previous notice, and dismissing clears it too', async () => {
   render(<ComposerHarness />);
-  await pick([fileOfSize('large.pdf', 12 * MB)]);
+  await pick([fileOfSize('large.pdf', 1200 * MB)]);
   await waitFor(() => assert.equal(latest.attachmentRejections.length, 1));
 
   await pick([fileOfSize('small.pdf', MB)]);
   await waitFor(() => assert.equal(latest.attachedFiles.length, 1));
   assert.deepEqual(latest.attachmentRejections, []);
 
-  await pick([fileOfSize('large.pdf', 12 * MB)]);
+  await pick([fileOfSize('large.pdf', 1200 * MB)]);
   await waitFor(() => assert.equal(latest.attachmentRejections.length, 1));
   act(() => latest.dismissAttachmentRejections());
   assert.deepEqual(latest.attachmentRejections, []);
@@ -132,7 +132,7 @@ test('a clean pick clears the previous notice, and dismissing clears it too', as
 
 test('an oversized pasted image is reported rather than ignored', async () => {
   render(<ComposerHarness />);
-  const image = fileOfSize('screenshot.png', 11 * MB, 'image/png');
+  const image = fileOfSize('screenshot.png', 1100 * MB, 'image/png');
   act(() => {
     latest.handlePaste({
       clipboardData: {
@@ -160,7 +160,7 @@ test('the notice names each refused file with its reason and can be dismissed', 
 
   const notice = screen.getByRole('alert');
   assert.match(notice.textContent ?? '', /Couldn't attach 2 files/);
-  assert.match(notice.textContent ?? '', /large\.pdf\s*is larger than 10 MB/);
+  assert.match(notice.textContent ?? '', /large\.pdf\s*is larger than 1024 MB/);
   assert.match(notice.textContent ?? '', /note11\.txt\s*is over the 10-file limit/);
 
   fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));

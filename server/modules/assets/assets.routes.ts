@@ -25,7 +25,7 @@ const MYMU_MAX_ASSET_MB = Math.max(
 const MYMU_MAX_ASSET_SIZE_BYTES = MYMU_MAX_ASSET_MB * 1024 * 1024;
 // MYMU: deployment policy allows large attachments — images and files share the
 // env-tunable cap above instead of the stock 5 MB / 10 MB.
-const IMAGE_UPLOAD_LIMITS = { fileSize: MYMU_MAX_ASSET_SIZE_BYTES, files: 5 };
+const IMAGE_UPLOAD_LIMITS = { fileSize: MYMU_MAX_ASSET_SIZE_BYTES, files: 10 };
 const FILE_UPLOAD_LIMITS = { fileSize: MYMU_MAX_ASSET_SIZE_BYTES, files: 10 };
 
 /**

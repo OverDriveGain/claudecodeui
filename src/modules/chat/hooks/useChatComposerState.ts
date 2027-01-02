@@ -47,7 +47,7 @@ import { pickErrorMessage } from '@/utils/readError';
 // MYMU attachment cap. The AUTHORITATIVE value is the server's (`GET /api/limits`,
 // env `CCUI_MAX_ATTACHMENT_MB`, default 1 GB), so the client agrees with the
 // server. Until that answer arrives, or when the server gives none, the
-// original's fixed cap (`MAX_CHAT_ATTACHMENT_SIZE_BYTES`) applies.
+// same 1 GB default applies (`MAX_CHAT_ATTACHMENT_SIZE_BYTES`).
 const DEFAULT_ATTACHMENT_LIMIT_BYTES = MAX_CHAT_ATTACHMENT_SIZE_BYTES;
 
 // The server's answer, kept for the page's lifetime so a composer mounted later

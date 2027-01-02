@@ -94,8 +94,12 @@ export const DEFAULT_EFFORT_VALUE = 'default';
 /** Most files the chat composer holds at once; the composer refuses the rest and names them in its rejection notice. */
 export const MAX_CHAT_ATTACHMENT_COUNT = 10;
 
-/** Largest single chat attachment, in megabytes. Source of truth for the byte limit below and for the size shown in the rejection notice. */
-export const MAX_CHAT_ATTACHMENT_SIZE_MB = 10;
+/**
+ * Largest single chat attachment, in megabytes, until the server reports its own
+ * limit (`GET /api/limits`). MYMU: 1 GB, the same as the server's default
+ * (`CCUI_MAX_ATTACHMENT_MB`); the original project used 10.
+ */
+export const MAX_CHAT_ATTACHMENT_SIZE_MB = 1024;
 
 /** `MAX_CHAT_ATTACHMENT_SIZE_MB` in bytes, for comparing against `File.size` when a file is attached. */
 export const MAX_CHAT_ATTACHMENT_SIZE_BYTES = MAX_CHAT_ATTACHMENT_SIZE_MB * 1024 * 1024;
